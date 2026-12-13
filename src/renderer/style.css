@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+:root {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+  color: #202339;
+  background: radial-gradient(ellipse at 50% 42%, #f2f1ff, transparent 57%), #fafafd;
+  user-select: none;
+  -webkit-font-smoothing: antialiased;
+}
+header {
+  -webkit-app-region: drag;
+  height: 72px;
+  padding: 0 26px 0 105px;
+  background: #ffffffdb;
+  border-bottom: 1px solid #e9e9f1;
+}
+.illustration { width: clamp(208px, 37vh, 268px); }
+button {
+  -webkit-app-region: no-drag;
+  cursor: pointer;
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 7px;
+  padding: 0 16px;
+  height: 38px;
+  font-weight: 500;
+  font-size: 14px;
+  border-radius: 10px;
+  transition: background-color .15s, box-shadow .15s, transform .15s;
+}
+button svg { width: 17px; height: 17px; }
+button.large { height: 44px; padding: 0 22px; font-size: 15px; }
+button.large svg { width: 19px; height: 19px; }
+button:focus-visible { outline: 3px solid #9d98ff; outline-offset: 3px; }
+button:active:not(:disabled) { transform: translateY(1px); }
+button:disabled { opacity: .55; cursor: default; }
+.primary {
+  color: white;
+  background: linear-gradient(#ffffff16, transparent), #5547db;
+  box-shadow: inset 0 0 0 1px #392abc40, 0 3px 8px #4936dc22;
+}
+.primary:hover { background-color: #4435ca; box-shadow: 0 4px 12px #4936dc35; }
+.secondary { background: white; border: 1px solid #dedfe9; color: #3e435b; box-shadow: 0 1px 3px #1b1c3408; }
+.icon { width: 30px; height: 30px; padding: 0; color: #626681; border-radius: 8px; }
+.icon:hover, .secondary:hover { background: #f4f4fc; }
+dialog {
+  width: min(540px, 90vw);
+  max-height: 86vh;
+  margin: auto;
+  border-radius: 18px;
+  background: white;
+  color: inherit;
+  box-shadow: 0 24px 80px #14163633, 0 3px 12px #1416360d;
+}
+dialog[open] { display: flex; flex-direction: column; }
+dialog::backdrop { background: #1f1e4038; backdrop-filter: blur(4px); }

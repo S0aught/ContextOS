@@ -1,0 +1,12 @@
+appId: com.contextos.desktop
+productName: ContextOS
+electronDist: node_modules/electron/dist
+files:
+  - out/**/*
+extraResources:
+  - from: resources/scripts
+    to: scripts
+mac:
+  category: public.app-category.productivity
+  identity: "-"
+  hardenedRuntime: false

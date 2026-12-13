@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 190" fill="none">
+  <defs>
+    <linearGradient id="back" x2="0" y2="1">
+      <stop stop-color="#9893fb"/><stop offset="1" stop-color="#5140c8"/>
+    </linearGradient>
+    <linearGradient id="front" x1=".3" x2=".6" y2="1">
+      <stop stop-color="#bbb7ff"/><stop offset="1" stop-color="#7968ee"/>
+    </linearGradient>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#e2e1ff"/>
+    </linearGradient>
+    <filter id="shadow" x="-50%" y="-50%" width="200%" height="220%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+    <path id="spark" d="M0-10Q1-1 9 0 1 1 0 10-1 1-9 0-1-1 0-10Z"/>
+  </defs>
+  <ellipse cx="136" cy="169" rx="78" ry="8" fill="#7364e7" opacity=".2" filter="url(#shadow)"/>
+  <circle cx="136" cy="93" r="91" fill="#e9e7ff"/>
+  <circle cx="136" cy="93" r="79" stroke="white" stroke-opacity=".7" stroke-dasharray="3 6"/>
+  <use href="#spark" x="40" y="62" fill="#b6affe"/>
+  <use href="#spark" x="223" y="36" fill="#9489fa"/>
+  <use href="#spark" transform="translate(244 119) scale(.65)" fill="#b6affe"/>
+  <circle cx="64" cy="28" r="3" fill="#cabfff"/>
+  <circle cx="34" cy="133" r="3" fill="#aaa0ff"/>
+  <path d="M55 65Q54 52 67 52H103C115 52 113 64 126 64H201Q215 64 214 77L206 153Q205 166 191 166H80Q66 166 65 153Z" fill="url(#back)"/>
+  <g transform="rotate(-12 132 101)">
+    <rect x="83" y="34" width="95" height="108" rx="10" fill="url(#paper)" stroke="#d4d3ff"/>
+    <path d="M98 51H148M98 61H157M98 71H138" stroke="#c5c0fa" stroke-width="5" stroke-linecap="round"/>
+  </g>
+  <g transform="rotate(10 157 78)">
+    <rect x="120" y="29" width="80" height="89" rx="10" fill="url(#paper)" stroke="#d4d3ff"/>
+    <rect x="129" y="38" width="62" height="42" rx="5" fill="#d5e9fe"/>
+    <circle cx="173" cy="49" r="6" fill="#fff"/>
+    <path d="M129 71 145 54 166 80H134Q129 80 129 75Z" fill="#9fb9fe"/>
+    <path d="M149 80 173 59 191 73V75Q191 80 186 80Z" fill="#8397ee"/>
+  </g>
+  <path d="M52 99Q49 85 64 85H208Q223 85 220 99L207 155Q205 167 192 167H80Q67 167 65 155Z" fill="url(#front)" stroke="#c7c3ff" stroke-width="1.5"/>
+  <path d="M62 86H210" stroke="white" stroke-opacity=".75" stroke-width="2" stroke-linecap="round"/>
+  <g stroke="white" stroke-width="3.3" stroke-linecap="round" stroke-linejoin="round">
+    <path d="m119 131 17 9 17-9" opacity=".55"/>
+    <path d="m119 123 17 9 17-9" opacity=".8"/>
+    <path d="m119 115 17 9 17-9-17-9Z" fill="white"/>
+  </g>
+</svg>

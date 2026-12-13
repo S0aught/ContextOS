@@ -1,0 +1,38 @@
+{
+  "name": "contextos",
+  "productName": "ContextOS",
+  "version": "0.1.0",
+  "private": true,
+  "description": "macOS 本地文件列表预览",
+  "author": "ContextOS",
+  "main": "out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "electron-vite build",
+    "pack:mac": "npm run build && electron-builder --mac dir --arm64",
+    "check:mac": "\"dist/mac-arm64/ContextOS.app/Contents/MacOS/ContextOS\" --self-check",
+    "postinstall": "install-electron"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^5.1.4",
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0",
+    "electron-vite": "6.0.0",
+    "lucide-react": "^0.577.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "tailwindcss": "^4.1.0",
+    "typescript": "~5.9.3",
+    "vite": "^7.3.0",
+    "vitest": "^4.0.0"
+  }
+}
