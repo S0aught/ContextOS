@@ -14,7 +14,7 @@ header {
   background: #ffffffdb;
   border-bottom: 1px solid #e9e9f1;
 }
-.illustration { width: clamp(208px, 37vh, 268px); }
+.illustration { width: clamp(188px, 34vh, 256px); }
 button {
   -webkit-app-region: no-drag;
   cursor: pointer;
@@ -33,21 +33,40 @@ button {
 button svg { width: 17px; height: 17px; }
 button.large { height: 44px; padding: 0 22px; font-size: 15px; }
 button.large svg { width: 19px; height: 19px; }
-button:focus-visible { outline: 3px solid #9d98ff; outline-offset: 3px; }
+button.small { height: 30px; padding: 0 10px; font-size: 12px; gap: 5px; border-radius: 8px; }
+button.small svg { width: 14px; height: 14px; }
+button:focus-visible, input:focus-visible { outline: 3px solid #9d98ff; outline-offset: 2px; }
 button:active:not(:disabled) { transform: translateY(1px); }
-button:disabled { opacity: .55; cursor: default; }
+button:disabled { opacity: .52; cursor: default; }
 .primary {
   color: white;
   background: linear-gradient(#ffffff16, transparent), #5547db;
   box-shadow: inset 0 0 0 1px #392abc40, 0 3px 8px #4936dc22;
 }
-.primary:hover { background-color: #4435ca; box-shadow: 0 4px 12px #4936dc35; }
+.primary:hover:not(:disabled) { background-color: #4435ca; box-shadow: 0 4px 12px #4936dc35; }
 .secondary { background: white; border: 1px solid #dedfe9; color: #3e435b; box-shadow: 0 1px 3px #1b1c3408; }
+.ghost { background: transparent; color: #4a4f6a; height: 28px; padding: 0 8px; font-size: 12px; border-radius: 7px; }
 .icon { width: 30px; height: 30px; padding: 0; color: #626681; border-radius: 8px; }
-.icon:hover, .secondary:hover { background: #f4f4fc; }
+.icon:hover:not(:disabled), .secondary:hover:not(:disabled), .ghost:hover:not(:disabled) { background: #f4f4fc; }
+input[type="text"], input[type="url"] {
+  user-select: text;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid #d7d9e6;
+  background: #ffffff;
+  font-size: 13px;
+  color: #202339;
+}
+input[type="checkbox"] {
+  cursor: pointer;
+  width: 16px;
+  height: 16px;
+  accent-color: #5547db;
+}
 dialog {
-  width: min(540px, 90vw);
-  max-height: 86vh;
+  width: min(720px, 94vw);
+  max-height: min(660px, 90vh);
   margin: auto;
   border-radius: 18px;
   background: white;

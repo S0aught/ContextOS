@@ -1,7 +1,19 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { pickChannel, type ContextAPI } from '../shared/api'
+import {
+  captureSourceChannel,
+  captureSourcesChannel,
+  pickChannel,
+  type CaptureSource,
+  type ContextAPI,
+  type PickKind
+} from '../shared/api'
 
 const api: ContextAPI = {
-  pickResources: kind => ipcRenderer.invoke(pickChannel, kind)
+  captureSources: () => ipcRenderer.invoke(captureSourcesChannel),
+  captureSource: ((source: CaptureSource) =>
+    ipcRenderer.invoke(captureSourceChannel, source)) as ContextAPI['captureSource'],
+  pickResources: ((kind: PickKind) =>
+    ipcRenderer.invoke(pickChannel, kind)) as ContextAPI['pickResources']
 }
+
 contextBridge.exposeInMainWorld('contextOS', api)
