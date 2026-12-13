@@ -7,5 +7,5 @@ coverage/
 *.tsbuildinfo
 snapshots.json*
 
-/docs/progress.md
-/docs/test-report.md
+/docs/
+/AGENTS.md
