@@ -1,12 +1,77 @@
 import { describe, expect, test } from 'vitest'
+import type { Snapshot } from '../src/shared/api'
 import {
+  countSnapshotResources,
+  filterSnapshots,
+  formatDefaultSnapshotName,
   mergeCandidates,
   parseWebCandidate,
   removeCandidate,
   setGroupChecked,
   toggleCandidate,
+  validateSnapshotName,
   type SelectableCandidate
 } from '../src/shared/resources'
+
+describe('快照默认命名、名称校验与搜索过滤', () => {
+  test('按本地时间生成默认快照名并校验空白名称', () => {
+    const sampleDate = new Date(2026, 11, 13, 14, 30, 0)
+    expect(formatDefaultSnapshotName(sampleDate)).toBe('12 月 13 日 14:30')
+
+    expect(validateSnapshotName('  网络实验报告 \n')).toEqual({
+      ok: true,
+      name: '网络实验报告'
+    })
+    expect(validateSnapshotName('   \n\t ')).toEqual({
+      ok: false,
+      error: '快照名称不能为空'
+    })
+  })
+
+  test('支持按名称与下一步不区分大小写搜索，并正确统计三类资源数量', () => {
+    const snapshots: Snapshot[] = [
+      {
+        id: 's-2',
+        name: '网络实验报告',
+        nextStep: '核对 Latency.csv 第 3 组的时间单位',
+        createdAt: '2026-12-13T14:30:00.000Z',
+        updatedAt: '2026-12-13T14:30:00.000Z',
+        resources: [
+          { id: 'r-1', kind: 'web', label: '参考 A', url: 'https://example.com/' },
+          { id: 'r-2', kind: 'folder', label: '实验目录', path: '/Users/demo/实验' },
+          {
+            id: 'r-3',
+            kind: 'file',
+            label: 'latency.csv',
+            path: '/Users/demo/实验/latency.csv',
+            size: 42,
+            mtimeMs: 1000
+          }
+        ]
+      },
+      {
+        id: 's-1',
+        name: '操作系统读书笔记',
+        nextStep: '补充虚拟内存页表图示',
+        createdAt: '2026-12-13T10:00:00.000Z',
+        updatedAt: '2026-12-13T10:00:00.000Z',
+        resources: [{ id: 'r-4', kind: 'web', label: 'OS Book', url: 'https://example.org/' }]
+      }
+    ]
+
+    expect(countSnapshotResources(snapshots[0]!.resources)).toEqual({
+      web: 1,
+      folder: 1,
+      file: 1
+    })
+
+    expect(filterSnapshots(snapshots, 'latency.csv').map(s => s.id)).toEqual(['s-2'])
+    expect(filterSnapshots(snapshots, '读书笔记').map(s => s.id)).toEqual(['s-1'])
+    expect(filterSnapshots(snapshots, '网络 第 3 组').map(s => s.id)).toEqual(['s-2'])
+    expect(filterSnapshots(snapshots, '不存在的关键字')).toEqual([])
+    expect(filterSnapshots(snapshots, '   ')).toHaveLength(2)
+  })
+})
 
 describe('手动网页地址校验', () => {
   test('接受 http/https 并保留查询与片段，拒绝非网页协议与内嵌凭据', () => {

@@ -3,6 +3,10 @@ export const extensions = ['csv', 'txt', 'md', 'pdf', 'docx', 'xlsx', 'pptx', 'p
 export const pickChannel = 'resources:pick'
 export const captureSourcesChannel = 'sources:capture-all'
 export const captureSourceChannel = 'sources:capture-one'
+export const listSnapshotsChannel = 'snapshots:list'
+export const saveSnapshotChannel = 'snapshots:save'
+export const updateNoteChannel = 'snapshots:update-note'
+export const deleteSnapshotChannel = 'snapshots:delete'
 
 export interface CandidateWeb {
   kind: 'web'
@@ -25,6 +29,51 @@ export interface CandidateFile {
 export type SelectedFile = CandidateFile
 export type CandidateResource = CandidateWeb | CandidateFolder | CandidateFile
 export type PickKind = 'file' | 'folder'
+
+export interface WebResource {
+  id: string
+  kind: 'web'
+  label: string
+  url: string
+}
+
+export interface FolderResource {
+  id: string
+  kind: 'folder'
+  label: string
+  path: string
+}
+
+export interface FileResource {
+  id: string
+  kind: 'file'
+  label: string
+  path: string
+  size: number
+  mtimeMs: number
+}
+
+export type Resource = WebResource | FolderResource | FileResource
+
+export interface Snapshot {
+  id: string
+  name: string
+  nextStep: string
+  createdAt: string
+  updatedAt: string
+  resources: Resource[]
+}
+
+export interface Store {
+  version: 1
+  snapshots: Snapshot[]
+}
+
+export interface SaveSnapshotInput {
+  name: string
+  nextStep?: string
+  resources: CandidateResource[]
+}
 
 export type CaptureSource = 'chrome' | 'finder'
 export type CaptureStatus = 'ok' | 'empty' | 'not_running' | 'denied' | 'error'
@@ -50,4 +99,8 @@ export interface ContextAPI {
   pickResources(kind: 'file'): Promise<CandidateFile[]>
   pickResources(kind: 'folder'): Promise<CandidateFolder[]>
   pickResources(kind: PickKind): Promise<Array<CandidateFile | CandidateFolder>>
+  listSnapshots(): Promise<Snapshot[]>
+  saveSnapshot(input: SaveSnapshotInput): Promise<Snapshot>
+  updateNote(id: string, name: string, nextStep: string): Promise<Snapshot>
+  deleteSnapshot(id: string): Promise<void>
 }

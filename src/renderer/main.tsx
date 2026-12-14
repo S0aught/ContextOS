@@ -3,19 +3,24 @@ import { createRoot } from 'react-dom/client'
 import {
   AlertCircle,
   CheckCircle2,
+  Clock,
   Compass,
+  Edit3,
   FilePlus2,
   FileText,
   Folder,
   FolderPlus,
   Globe,
-  History,
   Info,
   Link2,
   Loader2,
+  MessageSquareText,
+  MoreHorizontal,
   Plus,
   RefreshCw,
-  ShieldCheck,
+  RotateCcw,
+  Search,
+  Trash2,
   X
 } from 'lucide-react'
 import {
@@ -24,15 +29,22 @@ import {
   type CaptureSource,
   type ContextAPI,
   type PickKind,
+  type Snapshot,
   type SourceCaptureResult
 } from '../shared/api'
 import {
+  countSnapshotResources,
+  filterSnapshots,
+  formatDefaultSnapshotName,
+  formatSnapshotTime,
   mergeCandidates,
   parseWebCandidate,
   removeCandidate,
   setAllChecked,
   setGroupChecked,
+  sortSnapshotsDesc,
   toggleCandidate,
+  validateSnapshotName,
   type CandidateOrigin,
   type SelectableCandidate
 } from '../shared/resources'
@@ -46,7 +58,11 @@ declare global {
   }
 }
 
-type Panel = 'save' | 'restore'
+type ModalMode =
+  | { kind: 'save' }
+  | { kind: 'restore'; snapshot: Snapshot }
+  | { kind: 'edit'; snapshot: Snapshot; focusField: 'name' | 'nextStep' }
+  | { kind: 'delete'; snapshot: Snapshot }
 
 type SourceState =
   | { phase: 'awaiting_consent' }
@@ -162,30 +178,119 @@ const GROUPS: Array<{
   }
 ]
 
+function extractMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim()) {
+    return error.message.trim()
+  }
+  return fallback
+}
+
 function App() {
-  const [panel, setPanel] = useState<Panel | null>(null)
+  const [snapshots, setSnapshots] = useState<Snapshot[]>([])
+  const [loadingSnapshots, setLoadingSnapshots] = useState<boolean>(true)
+  const [storeError, setStoreError] = useState<string | null>(null)
+  const [bannerNotice, setBannerNotice] = useState<string | null>(null)
+  const [searchQuery, setSearchQuery] = useState<string>('')
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null)
+
+  const [modal, setModal] = useState<ModalMode | null>(null)
+
+  // 保存面板草稿状态
   const [noticeAck, setNoticeAck] = useState<boolean>(readCaptureNoticeAck)
   const [chromeState, setChromeState] = useState<SourceState>({ phase: 'awaiting_consent' })
   const [finderState, setFinderState] = useState<SourceState>({ phase: 'awaiting_consent' })
+  const [snapshotName, setSnapshotName] = useState<string>('')
+  const [nameTouched, setNameTouched] = useState<boolean>(false)
+  const [nextStepInput, setNextStepInput] = useState<string>('')
   const [candidates, setCandidates] = useState<SelectableCandidate[]>([])
   const [pickingKind, setPickingKind] = useState<PickKind | null>(null)
   const [pickerFeedback, setPickerFeedback] = useState<string | null>(null)
   const [urlInput, setUrlInput] = useState('')
   const [urlTitleInput, setUrlTitleInput] = useState('')
-  const [urlFeedback, setUrlFeedback] = useState<{ tone: 'error' | 'info'; text: string } | null>(null)
+  const [urlFeedback, setUrlFeedback] = useState<{ tone: 'error' | 'info'; text: string } | null>(
+    null
+  )
+  const [isSaving, setIsSaving] = useState<boolean>(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+
+  // 编辑与删除对话框状态
+  const [editName, setEditName] = useState<string>('')
+  const [editNextStep, setEditNextStep] = useState<string>('')
+  const [editError, setEditError] = useState<string | null>(null)
+  const [editBusy, setEditBusy] = useState<boolean>(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
+  const [deleteBusy, setDeleteBusy] = useState<boolean>(false)
 
   const modalRef = useRef<HTMLDialogElement>(null)
+  const saveNameInputRef = useRef<HTMLInputElement>(null)
+  const editNameInputRef = useRef<HTMLInputElement>(null)
+  const editNextStepInputRef = useRef<HTMLInputElement>(null)
+
   const sessionRef = useRef(0)
   const requestRef = useRef<{ chrome: number; finder: number }>({ chrome: 0, finder: 0 })
   const dismissedKeysRef = useRef<Set<string>>(new Set())
+  const savingLockRef = useRef(false)
+  const editLockRef = useRef(false)
+  const deleteLockRef = useRef(false)
+
+  async function refreshSnapshots() {
+    if (!window.contextOS?.listSnapshots) {
+      setLoadingSnapshots(false)
+      return
+    }
+    setLoadingSnapshots(true)
+    try {
+      const list = await window.contextOS.listSnapshots()
+      setSnapshots(sortSnapshotsDesc(list))
+      setStoreError(null)
+    } catch (error) {
+      setStoreError(extractMessage(error, '读取本地快照文件失败'))
+    } finally {
+      setLoadingSnapshots(false)
+    }
+  }
+
+  useEffect(() => {
+    void refreshSnapshots()
+  }, [])
+
+  useEffect(() => {
+    if (!openMenuId) return
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target?.closest('[data-card-menu]')) return
+      setOpenMenuId(null)
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setOpenMenuId(null)
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [openMenuId])
 
   useEffect(() => {
     const dialogEl = modalRef.current
-    if (!panel || !dialogEl) return
+    if (!modal || !dialogEl) return
     if (!dialogEl.open) {
       dialogEl.showModal()
     }
-  }, [panel])
+    if (modal.kind === 'edit') {
+      requestAnimationFrame(() => {
+        if (modal.focusField === 'name') {
+          editNameInputRef.current?.focus()
+          editNameInputRef.current?.select()
+        } else {
+          editNextStepInputRef.current?.focus()
+        }
+      })
+    }
+  }, [modal])
 
   async function runSourceCapture(source: CaptureSource, session: number) {
     const reqId = ++requestRef.current[source]
@@ -220,44 +325,79 @@ function App() {
   }
 
   function openSavePanel() {
-    if (panel === 'save') {
+    setOpenMenuId(null)
+    if (modal?.kind === 'save') {
       modalRef.current?.focus()
       return
     }
+    if (pickingKind !== null || savingLockRef.current || editLockRef.current || deleteLockRef.current) {
+      return
+    }
+
     const session = ++sessionRef.current
     dismissedKeysRef.current = new Set()
+    setSnapshotName(formatDefaultSnapshotName(new Date()))
+    setNameTouched(false)
+    setNextStepInput('')
     setCandidates([])
     setPickingKind(null)
     setPickerFeedback(null)
     setUrlInput('')
     setUrlTitleInput('')
     setUrlFeedback(null)
+    setIsSaving(false)
+    setSaveError(null)
 
     const acknowledged = readCaptureNoticeAck()
     setNoticeAck(acknowledged)
     if (acknowledged) {
       setChromeState({ phase: 'loading' })
       setFinderState({ phase: 'loading' })
-      setPanel('save')
+      setModal({ kind: 'save' })
       startBothCaptures(session)
     } else {
       setChromeState({ phase: 'awaiting_consent' })
       setFinderState({ phase: 'awaiting_consent' })
-      setPanel('save')
+      setModal({ kind: 'save' })
     }
   }
 
-  function openRestorePanel() {
-    if (panel === 'restore') {
-      modalRef.current?.focus()
+  function openRestorePreview(snapshot: Snapshot) {
+    setOpenMenuId(null)
+    if (savingLockRef.current || editLockRef.current || deleteLockRef.current) return
+    ++sessionRef.current
+    setModal({ kind: 'restore', snapshot })
+  }
+
+  function openEditModal(snapshot: Snapshot, focusField: 'name' | 'nextStep') {
+    setOpenMenuId(null)
+    if (savingLockRef.current || editLockRef.current || deleteLockRef.current) return
+    ++sessionRef.current
+    setEditName(snapshot.name)
+    setEditNextStep(snapshot.nextStep)
+    setEditError(null)
+    setEditBusy(false)
+    setModal({ kind: 'edit', snapshot, focusField })
+  }
+
+  function openDeleteModal(snapshot: Snapshot) {
+    setOpenMenuId(null)
+    if (savingLockRef.current || editLockRef.current || deleteLockRef.current) return
+    ++sessionRef.current
+    setDeleteError(null)
+    setDeleteBusy(false)
+    setModal({ kind: 'delete', snapshot })
+  }
+
+  function closeModal() {
+    if (
+      pickingKind !== null ||
+      savingLockRef.current ||
+      editLockRef.current ||
+      deleteLockRef.current
+    ) {
       return
     }
-    ++sessionRef.current
-    setPanel('restore')
-  }
-
-  function closePanel() {
-    if (pickingKind !== null) return
     ++sessionRef.current
     requestRef.current = {
       chrome: requestRef.current.chrome + 1,
@@ -265,12 +405,18 @@ function App() {
     }
     dismissedKeysRef.current = new Set()
     modalRef.current?.close()
-    setPanel(null)
+    setModal(null)
     setCandidates([])
+    setSnapshotName('')
+    setNameTouched(false)
+    setNextStepInput('')
     setPickerFeedback(null)
     setUrlInput('')
     setUrlTitleInput('')
     setUrlFeedback(null)
+    setSaveError(null)
+    setEditError(null)
+    setDeleteError(null)
   }
 
   function handleConfirmNoticeAndCapture() {
@@ -284,10 +430,11 @@ function App() {
   }
 
   async function handlePickLocal(kind: PickKind) {
-    if (pickingKind !== null) return
+    if (pickingKind !== null || savingLockRef.current) return
     const session = sessionRef.current
     setPickingKind(kind)
     setPickerFeedback(null)
+    setSaveError(null)
 
     try {
       const chosen = await window.contextOS.pickResources(kind)
@@ -317,7 +464,9 @@ function App() {
 
   function handleAddWebUrl(event: FormEvent) {
     event.preventDefault()
+    if (savingLockRef.current) return
     setUrlFeedback(null)
+    setSaveError(null)
     const parsed = parseWebCandidate(urlInput, urlTitleInput)
     if (!parsed.ok) {
       setUrlFeedback({ tone: 'error', text: parsed.error })
@@ -336,373 +485,990 @@ function App() {
   }
 
   function handleRemoveCandidate(key: string) {
+    if (savingLockRef.current) return
     dismissedKeysRef.current.add(key)
+    setSaveError(null)
     setCandidates(prev => removeCandidate(prev, key))
   }
 
+  async function handleSaveSnapshot() {
+    if (savingLockRef.current || pickingKind !== null) return
+    setNameTouched(true)
+    setSaveError(null)
+
+    const nameCheck = validateSnapshotName(snapshotName)
+    if (!nameCheck.ok) {
+      setSaveError('快照名称不能为空，请输入名称后再保存。')
+      saveNameInputRef.current?.focus()
+      return
+    }
+
+    const selectedResources = candidates.filter(item => item.checked).map(item => item.resource)
+    if (selectedResources.length === 0) {
+      setSaveError('请至少勾选一项有效资源后再保存。')
+      return
+    }
+
+    savingLockRef.current = true
+    setIsSaving(true)
+    try {
+      const saved = await window.contextOS.saveSnapshot({
+        name: nameCheck.name,
+        nextStep: nextStepInput,
+        resources: selectedResources
+      })
+      savingLockRef.current = false
+      setIsSaving(false)
+      setSnapshots(prev => sortSnapshotsDesc([saved, ...prev.filter(item => item.id !== saved.id)]))
+      setStoreError(null)
+      setBannerNotice(`已保存快照“${saved.name}”（共 ${saved.resources.length} 项资料）`)
+      closeModal()
+    } catch (error) {
+      savingLockRef.current = false
+      setIsSaving(false)
+      setSaveError(extractMessage(error, '保存快照失败，请检查资料状态后重试'))
+    }
+  }
+
+  async function handleSubmitEdit(event: FormEvent) {
+    event.preventDefault()
+    if (!modal || modal.kind !== 'edit' || editLockRef.current) return
+    setEditError(null)
+
+    const nameCheck = validateSnapshotName(editName)
+    if (!nameCheck.ok) {
+      setEditError('快照名称不能为空，请输入有效名称。')
+      editNameInputRef.current?.focus()
+      return
+    }
+
+    editLockRef.current = true
+    setEditBusy(true)
+    try {
+      const updated = await window.contextOS.updateNote(
+        modal.snapshot.id,
+        nameCheck.name,
+        editNextStep
+      )
+      editLockRef.current = false
+      setEditBusy(false)
+      setSnapshots(prev =>
+        sortSnapshotsDesc(prev.map(item => (item.id === updated.id ? updated : item)))
+      )
+      setStoreError(null)
+      setBannerNotice(`已更新快照“${updated.name}”`)
+      closeModal()
+    } catch (error) {
+      editLockRef.current = false
+      setEditBusy(false)
+      setEditError(extractMessage(error, '更新快照失败，请稍后重试'))
+    }
+  }
+
+  async function handleConfirmDelete() {
+    if (!modal || modal.kind !== 'delete' || deleteLockRef.current) return
+    setDeleteError(null)
+
+    deleteLockRef.current = true
+    setDeleteBusy(true)
+    const target = modal.snapshot
+    try {
+      await window.contextOS.deleteSnapshot(target.id)
+      deleteLockRef.current = false
+      setDeleteBusy(false)
+      setSnapshots(prev => prev.filter(item => item.id !== target.id))
+      setStoreError(null)
+      setBannerNotice(`已删除本地快照“${target.name}”，原始文件未受影响`)
+      closeModal()
+    } catch (error) {
+      deleteLockRef.current = false
+      setDeleteBusy(false)
+      setDeleteError(extractMessage(error, '删除快照失败，请稍后重试'))
+    }
+  }
+
   const selectedCount = candidates.filter(item => item.checked).length
+  const filteredSnapshots = filterSnapshots(snapshots, searchQuery)
+  const isModalBusy = pickingKind !== null || isSaving || editBusy || deleteBusy
+  const nameInvalidLive = nameTouched && !validateSnapshotName(snapshotName).ok
 
   return (
     <div className="flex h-dvh flex-col">
       <header className="flex shrink-0 items-center gap-3">
-        <img src={logo} width="32" alt="" />
+        <img src={logo} width="30" alt="" />
         <span className="mr-auto text-[20px] font-semibold tracking-tight">ContextOS</span>
-        <button className="secondary" onClick={openRestorePanel}>
-          <History />恢复快照
-        </button>
+
+        <div className="no-drag relative flex items-center">
+          <Search
+            size={15}
+            className="pointer-events-none absolute left-3 text-slate-400"
+          />
+          <input
+            type="text"
+            aria-label="搜索快照"
+            placeholder="搜索快照名称或下一步…"
+            value={searchQuery}
+            onChange={event => setSearchQuery(event.target.value)}
+            className="w-52 !pl-8 !pr-7 sm:w-68"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="icon !absolute right-1 !h-6 !w-6"
+              aria-label="清空搜索词"
+              onClick={() => setSearchQuery('')}
+            >
+              <X size={13} />
+            </button>
+          )}
+        </div>
+
         <button className="primary" onClick={openSavePanel}>
           <Plus />保存快照
         </button>
       </header>
 
-      <main className="flex min-h-0 flex-1 flex-col overflow-auto text-center">
-        <div className="m-auto flex flex-col items-center px-6 py-5">
-          <img src={folderIllustration} alt="" className="illustration" />
-          <h1 className="mt-4 text-[26px] font-semibold tracking-tight">还没有快照</h1>
-          <p className="mt-2 mb-6 max-w-md text-[15px] leading-6 text-slate-500">
-            打开保存面板采集 Chrome 普通窗口网页与 Finder 文件夹，或手动补充网址、目录和本地资料文件。
-          </p>
-          <button className="primary large" onClick={openSavePanel}>
-            <Plus />保存快照
-          </button>
+      <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-5">
+        <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col">
+          {storeError && (
+            <div
+              role="alert"
+              className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50/90 px-4 py-3 text-left text-xs leading-5 text-red-800"
+            >
+              <div className="flex items-start gap-2.5">
+                <AlertCircle className="mt-0.5 shrink-0 text-red-600" size={16} />
+                <div className="wrap-anywhere">
+                  <p className="font-semibold">未能读取本地快照存储</p>
+                  <p className="mt-0.5 select-text">{storeError}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="secondary small shrink-0"
+                onClick={() => void refreshSnapshots()}
+              >
+                <RefreshCw size={13} />重新加载
+              </button>
+            </div>
+          )}
+
+          {bannerNotice && (
+            <div
+              role="status"
+              className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-left text-xs text-emerald-900"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="shrink-0 text-emerald-600" size={16} />
+                <span className="truncate font-medium">{bannerNotice}</span>
+              </div>
+              <button
+                type="button"
+                className="icon !h-6 !w-6 shrink-0"
+                aria-label="关闭提示"
+                onClick={() => setBannerNotice(null)}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
+          {loadingSnapshots ? (
+            <div className="m-auto flex items-center gap-2 py-12 text-sm text-slate-500">
+              <Loader2 className="animate-spin text-indigo-500" size={18} />
+              <span>正在加载快照列表…</span>
+            </div>
+          ) : snapshots.length === 0 ? (
+            <div className="m-auto flex flex-col items-center py-6 text-center">
+              <img src={folderIllustration} alt="" className="illustration" />
+              <h1 className="mt-4 text-[25px] font-semibold tracking-tight">还没有快照</h1>
+              <p className="mt-2 mb-6 max-w-md text-[14.5px] leading-6 text-slate-500">
+                采集当前打开的 Chrome 普通窗口网页与 Finder 文件夹，补充本地资料文件并记下一句下一步，方便稍后接续工作。
+              </p>
+              <button className="primary large" onClick={openSavePanel}>
+                <Plus />保存快照
+              </button>
+            </div>
+          ) : filteredSnapshots.length === 0 ? (
+            <div className="m-auto flex flex-col items-center py-14 text-center">
+              <Search className="text-slate-400" size={38} strokeWidth={1.5} />
+              <h2 className="mt-3 text-lg font-semibold text-slate-800">
+                未找到匹配“{searchQuery.trim()}”的快照
+              </h2>
+              <p className="mt-1.5 mb-5 text-sm text-slate-500">
+                支持按快照名称或下一步备注中的关键字查找。
+              </p>
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => setSearchQuery('')}
+              >
+                清空搜索
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3 pb-4">
+              <div className="flex items-center justify-between text-xs text-slate-500">
+                <span>
+                  {searchQuery.trim()
+                    ? `找到 ${filteredSnapshots.length} / ${snapshots.length} 份快照`
+                    : `共 ${snapshots.length} 份本地快照（按创建时间倒序）`}
+                </span>
+                {searchQuery.trim() && (
+                  <button
+                    type="button"
+                    className="ghost"
+                    onClick={() => setSearchQuery('')}
+                  >
+                    清空搜索
+                  </button>
+                )}
+              </div>
+
+              <ul className="space-y-3" aria-label="快照列表">
+                {filteredSnapshots.map(snapshot => {
+                  const counts = countSnapshotResources(snapshot.resources)
+                  const menuOpen = openMenuId === snapshot.id
+                  return (
+                    <li
+                      key={snapshot.id}
+                      className="rounded-2xl border border-slate-200/90 bg-white p-4 shadow-xs transition-shadow hover:shadow-sm"
+                    >
+                      <div className="flex items-start justify-between gap-4">
+                        <div className="min-w-0 flex-1 text-left">
+                          <h2 className="wrap-anywhere text-base font-semibold text-slate-900">
+                            {snapshot.name}
+                          </h2>
+                          <p
+                            className={`mt-1.5 wrap-anywhere text-sm leading-5 ${
+                              snapshot.nextStep ? 'text-slate-700' : 'text-slate-400'
+                            }`}
+                          >
+                            {snapshot.nextStep
+                              ? `下一步：${snapshot.nextStep}`
+                              : '下一步：未填写备注'}
+                          </p>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          <button
+                            type="button"
+                            className="primary small"
+                            onClick={() => openRestorePreview(snapshot)}
+                          >
+                            <RotateCcw size={14} />恢复
+                          </button>
+
+                          <div className="relative" data-card-menu>
+                            <button
+                              type="button"
+                              className="secondary !h-[32px] !w-[32px] !p-0"
+                              aria-label={`更多操作：${snapshot.name}`}
+                              aria-expanded={menuOpen}
+                              onClick={() =>
+                                setOpenMenuId(prev => (prev === snapshot.id ? null : snapshot.id))
+                              }
+                            >
+                              <MoreHorizontal size={16} />
+                            </button>
+
+                            {menuOpen && (
+                              <div
+                                role="menu"
+                                className="absolute right-0 z-20 mt-1.5 w-36 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg"
+                              >
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="ghost !h-8 w-full !justify-start !px-2.5 text-left !text-[13px] text-slate-700"
+                                  onClick={() => openEditModal(snapshot, 'name')}
+                                >
+                                  <Edit3 size={14} />改名
+                                </button>
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="ghost !h-8 w-full !justify-start !px-2.5 text-left !text-[13px] text-slate-700"
+                                  onClick={() => openEditModal(snapshot, 'nextStep')}
+                                >
+                                  <MessageSquareText size={14} />修改下一步
+                                </button>
+                                <div className="my-1 border-t border-slate-100" />
+                                <button
+                                  type="button"
+                                  role="menuitem"
+                                  className="ghost !h-8 w-full !justify-start !px-2.5 text-left !text-[13px] !text-red-600 hover:!bg-red-50"
+                                  onClick={() => openDeleteModal(snapshot)}
+                                >
+                                  <Trash2 size={14} />删除
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-slate-100 pt-2.5 text-xs text-slate-500">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock size={13} />
+                          保存于 {formatSnapshotTime(snapshot.createdAt)}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Globe size={13} className="text-indigo-500" />
+                          网页 {counts.web}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <Folder size={13} className="text-indigo-500" />
+                          目录 {counts.folder}
+                        </span>
+                        <span className="inline-flex items-center gap-1">
+                          <FileText size={13} className="text-indigo-500" />
+                          文件 {counts.file}
+                        </span>
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            </div>
+          )}
         </div>
       </main>
 
-      <footer className="flex shrink-0 items-center justify-center gap-1.5 pb-6 text-[13px] text-slate-500">
-        <ShieldCheck size={16} />候选项仅在内存预览，关闭面板后会清空草稿，原资料不会被修改
-      </footer>
-
       <dialog
         ref={modalRef}
+        className={modal?.kind === 'edit' || modal?.kind === 'delete' ? 'compact' : ''}
         aria-labelledby="panel-heading"
         onCancel={event => {
           event.preventDefault()
-          closePanel()
+          closeModal()
         }}
       >
-        <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-4">
-          <div>
-            <h2 id="panel-heading" className="text-lg font-semibold">
-              {panel === 'save' ? '保存快照 · 候选资料预览' : '恢复快照'}
-            </h2>
-            {panel === 'save' && (
-              <p className="mt-0.5 text-xs text-slate-500">
-                候选项仅在内存展示，请留意排除含私人参数的链接
-              </p>
-            )}
-          </div>
-          <button
-            className="icon"
-            aria-label="关闭面板"
-            disabled={pickingKind !== null}
-            onClick={closePanel}
-          >
-            <X />
-          </button>
-        </div>
-
-        {panel === 'save' ? (
-          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 py-4">
-            {!noticeAck && (
-              <section
-                aria-label="自动采集说明"
-                className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 text-left"
+        {modal?.kind === 'save' && (
+          <>
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-3.5">
+              <div>
+                <h2 id="panel-heading" className="text-lg font-semibold">
+                  保存快照
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  候选项仅在内存展示，确认保存后写入本地快照；请留意排除含私人参数的链接
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon"
+                aria-label="关闭面板"
+                disabled={isModalBusy}
+                onClick={closeModal}
               >
-                <div className="flex items-start gap-2.5">
-                  <Info className="mt-0.5 shrink-0 text-indigo-600" size={18} />
-                  <div className="min-w-0 flex-1 text-xs leading-5 text-slate-700">
-                    <p className="font-semibold text-slate-900">首次自动采集说明</p>
-                    <p className="mt-1">
-                      单独点击下方的「采集」仅本次读取对应来源。点击「开始自动采集」后，本次及以后每次打开保存面板，ContextOS 都会读取运行中 Google Chrome 普通窗口的网页标题与地址，以及 Finder 窗口指向的本地文件夹路径。不会启动未运行的应用，也不读取隐身窗口、网页正文、表单、Cookie 或剪贴板。
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="primary small shrink-0"
-                    disabled={chromeState.phase === 'loading' || finderState.phase === 'loading'}
-                    onClick={handleConfirmNoticeAndCapture}
-                  >
-                    开始自动采集
-                  </button>
+                <X />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-6 py-4">
+              <section
+                aria-label="快照名称与下一步"
+                className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5"
+              >
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                  <label className="flex flex-col gap-1 text-left">
+                    <span className="text-xs font-semibold text-slate-700">
+                      快照名称 <span className="text-red-600">*</span>
+                    </span>
+                    <input
+                      ref={saveNameInputRef}
+                      type="text"
+                      aria-label="快照名称"
+                      placeholder="例如：网络实验报告"
+                      value={snapshotName}
+                      disabled={isSaving}
+                      onChange={event => {
+                        setSnapshotName(event.target.value)
+                        setNameTouched(true)
+                        if (saveError) setSaveError(null)
+                      }}
+                    />
+                  </label>
+
+                  <label className="flex flex-col gap-1 text-left">
+                    <span className="text-xs font-semibold text-slate-700">
+                      下一步备注（可选）
+                    </span>
+                    <input
+                      type="text"
+                      aria-label="下一步备注"
+                      placeholder="例如：核对 latency.csv 第 3 组的时间单位"
+                      value={nextStepInput}
+                      disabled={isSaving}
+                      onChange={event => setNextStepInput(event.target.value)}
+                    />
+                  </label>
                 </div>
+
+                {nameInvalidLive && !saveError && (
+                  <p role="alert" className="text-xs text-red-700">
+                    快照名称不能为空，请输入名称后再保存。
+                  </p>
+                )}
               </section>
-            )}
 
-            <section aria-label="自动采集状态" className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-              {(['chrome', 'finder'] as const).map(source => {
-                const state = source === 'chrome' ? chromeState : finderState
-                const info = describeSourceState(source, state)
-                const isLoading = state.phase === 'loading'
-                const title = source === 'chrome' ? 'Google Chrome' : 'Finder'
-                return (
-                  <div
-                    key={source}
-                    className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/60 p-3"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-sm font-medium text-slate-800">
-                        {source === 'chrome' ? (
-                          <Compass className="text-indigo-500" size={16} />
-                        ) : (
-                          <Folder className="text-indigo-500" size={16} />
-                        )}
-                        <span>{title}</span>
-                      </div>
-                      <button
-                        type="button"
-                        className="ghost"
-                        disabled={isLoading}
-                        onClick={() => handleRetrySource(source)}
-                      >
-                        <RefreshCw className={isLoading ? 'animate-spin' : ''} size={13} />
-                        {state.phase === 'awaiting_consent' ? '采集' : '重试'}
-                      </button>
+              {!noticeAck && (
+                <section
+                  aria-label="自动采集说明"
+                  className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 text-left"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <Info className="mt-0.5 shrink-0 text-indigo-600" size={18} />
+                    <div className="min-w-0 flex-1 text-xs leading-5 text-slate-700">
+                      <p className="font-semibold text-slate-900">首次自动采集说明</p>
+                      <p className="mt-1">
+                        点击开始后，ContextOS 将读取运行中 Google Chrome 普通窗口的网页标题与地址，以及 Finder 窗口指向的本地文件夹路径。不会启动未运行的应用，也不读取隐身窗口、网页正文、表单、Cookie 或剪贴板。
+                      </p>
                     </div>
-                    <div className="mt-1.5 flex items-start gap-1.5 text-xs leading-5">
-                      {isLoading ? (
-                        <Loader2 className="mt-0.5 shrink-0 animate-spin text-indigo-500" size={14} />
-                      ) : info.tone === 'ok' ? (
-                        <CheckCircle2 className="mt-0.5 shrink-0 text-emerald-600" size={14} />
-                      ) : info.tone === 'warn' || info.tone === 'error' ? (
-                        <AlertCircle className="mt-0.5 shrink-0 text-amber-600" size={14} />
-                      ) : (
-                        <Info className="mt-0.5 shrink-0 text-slate-400" size={14} />
-                      )}
-                      <div className="min-w-0">
-                        <p className="font-medium text-slate-700">{info.summary}</p>
-                        {info.detail && <p className="text-slate-500">{info.detail}</p>}
-                      </div>
-                    </div>
+                    <button
+                      type="button"
+                      className="primary small shrink-0"
+                      disabled={isSaving}
+                      onClick={handleConfirmNoticeAndCapture}
+                    >
+                      开始自动采集
+                    </button>
                   </div>
-                )
-              })}
-            </section>
+                </section>
+              )}
 
-            <section
-              aria-label="手动补充资料"
-              className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3.5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-700">手动添加资料</span>
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    className="secondary small"
-                    disabled={pickingKind !== null}
-                    onClick={() => handlePickLocal('folder')}
-                  >
-                    <FolderPlus />
-                    {pickingKind === 'folder' ? '选择目录中…' : '添加文件夹'}
-                  </button>
-                  <button
-                    type="button"
-                    className="secondary small"
-                    disabled={pickingKind !== null}
-                    onClick={() => handlePickLocal('file')}
-                  >
-                    <FilePlus2 />
-                    {pickingKind === 'file' ? '选择文件中…' : '添加文件'}
-                  </button>
+              <section
+                aria-label="自动采集状态"
+                className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+              >
+                {(['chrome', 'finder'] as const).map(source => {
+                  const state = source === 'chrome' ? chromeState : finderState
+                  const info = describeSourceState(source, state)
+                  const isLoading = state.phase === 'loading'
+                  const title = source === 'chrome' ? 'Google Chrome' : 'Finder'
+                  return (
+                    <div
+                      key={source}
+                      className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/60 p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 text-sm font-medium text-slate-800">
+                          {source === 'chrome' ? (
+                            <Compass className="text-indigo-500" size={16} />
+                          ) : (
+                            <Folder className="text-indigo-500" size={16} />
+                          )}
+                          <span>{title}</span>
+                        </div>
+                        <button
+                          type="button"
+                          className="ghost"
+                          disabled={isLoading || isSaving}
+                          onClick={() => handleRetrySource(source)}
+                        >
+                          <RefreshCw className={isLoading ? 'animate-spin' : ''} size={13} />
+                          {state.phase === 'awaiting_consent' ? '采集' : '重试'}
+                        </button>
+                      </div>
+                      <div className="mt-1.5 flex items-start gap-1.5 text-xs leading-5">
+                        {isLoading ? (
+                          <Loader2
+                            className="mt-0.5 shrink-0 animate-spin text-indigo-500"
+                            size={14}
+                          />
+                        ) : info.tone === 'ok' ? (
+                          <CheckCircle2 className="mt-0.5 shrink-0 text-emerald-600" size={14} />
+                        ) : info.tone === 'warn' || info.tone === 'error' ? (
+                          <AlertCircle className="mt-0.5 shrink-0 text-amber-600" size={14} />
+                        ) : (
+                          <Info className="mt-0.5 shrink-0 text-slate-400" size={14} />
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-medium text-slate-700">{info.summary}</p>
+                          {info.detail && <p className="text-slate-500">{info.detail}</p>}
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </section>
+
+              <section
+                aria-label="手动补充资料"
+                className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-3.5"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-700">手动添加资料</span>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className="secondary small"
+                      disabled={pickingKind !== null || isSaving}
+                      onClick={() => void handlePickLocal('folder')}
+                    >
+                      <FolderPlus />
+                      {pickingKind === 'folder' ? '选择目录中…' : '添加文件夹'}
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary small"
+                      disabled={pickingKind !== null || isSaving}
+                      onClick={() => void handlePickLocal('file')}
+                    >
+                      <FilePlus2 />
+                      {pickingKind === 'file' ? '选择文件中…' : '添加文件'}
+                    </button>
+                  </div>
                 </div>
+
+                <form className="flex flex-wrap gap-2" onSubmit={handleAddWebUrl}>
+                  <input
+                    type="text"
+                    aria-label="网页地址"
+                    placeholder="https://example.com/参考网页"
+                    value={urlInput}
+                    disabled={isSaving}
+                    onChange={event => {
+                      setUrlInput(event.target.value)
+                      if (urlFeedback) setUrlFeedback(null)
+                    }}
+                    className="min-w-[200px] flex-2"
+                  />
+                  <input
+                    type="text"
+                    aria-label="网页标题（可选）"
+                    placeholder="可选标题"
+                    value={urlTitleInput}
+                    disabled={isSaving}
+                    onChange={event => setUrlTitleInput(event.target.value)}
+                    className="min-w-[120px] flex-1"
+                  />
+                  <button
+                    type="submit"
+                    disabled={isSaving}
+                    className="secondary small !h-[36px] !px-3"
+                  >
+                    <Link2 />添加网址
+                  </button>
+                </form>
+
+                {urlFeedback && (
+                  <p
+                    role={urlFeedback.tone === 'error' ? 'alert' : 'status'}
+                    className={`text-xs ${
+                      urlFeedback.tone === 'error' ? 'text-red-700' : 'text-slate-600'
+                    }`}
+                  >
+                    {urlFeedback.text}
+                  </p>
+                )}
+                {pickerFeedback && (
+                  <p role="alert" className="text-xs text-red-700">
+                    {pickerFeedback}
+                  </p>
+                )}
+              </section>
+
+              <div className="flex items-center justify-between pt-0.5">
+                <p className="text-xs font-medium text-slate-600" aria-live="polite">
+                  已选 {selectedCount} 项（共 {candidates.length} 项候选资源）
+                </p>
+                {candidates.length > 0 && (
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={selectedCount === candidates.length || isSaving}
+                      onClick={() => {
+                        setSaveError(null)
+                        setCandidates(prev => setAllChecked(prev, true))
+                      }}
+                    >
+                      全部全选
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={selectedCount === 0 || isSaving}
+                      onClick={() => setCandidates(prev => setAllChecked(prev, false))}
+                    >
+                      全部取消
+                    </button>
+                  </div>
+                )}
               </div>
 
-              <form className="flex flex-wrap gap-2" onSubmit={handleAddWebUrl}>
-                <input
-                  type="text"
-                  aria-label="网页地址"
-                  placeholder="https://example.com/参考网页"
-                  value={urlInput}
-                  onChange={event => {
-                    setUrlInput(event.target.value)
-                    if (urlFeedback) setUrlFeedback(null)
-                  }}
-                  className="min-w-[200px] flex-2"
-                />
-                <input
-                  type="text"
-                  aria-label="网页标题（可选）"
-                  placeholder="可选标题"
-                  value={urlTitleInput}
-                  onChange={event => setUrlTitleInput(event.target.value)}
-                  className="min-w-[120px] flex-1"
-                />
-                <button type="submit" className="secondary small !h-[36px] !px-3">
-                  <Link2 />添加网址
-                </button>
-              </form>
+              <div className="space-y-3">
+                {GROUPS.map(group => {
+                  const groupItems = candidates.filter(item => item.resource.kind === group.kind)
+                  const groupChecked = groupItems.filter(item => item.checked).length
+                  return (
+                    <section
+                      key={group.kind}
+                      aria-label={`${group.title}分组`}
+                      className="rounded-xl border border-slate-200"
+                    >
+                      <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-3.5 py-2">
+                        <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
+                          {group.kind === 'web' && <Globe className="text-indigo-500" size={15} />}
+                          {group.kind === 'folder' && (
+                            <Folder className="text-indigo-500" size={15} />
+                          )}
+                          {group.kind === 'file' && (
+                            <FileText className="text-indigo-500" size={15} />
+                          )}
+                          <span>
+                            {group.title}（已选 {groupChecked} / {groupItems.length}）
+                          </span>
+                        </div>
+                        {groupItems.length > 0 && (
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              className="ghost"
+                              disabled={groupChecked === groupItems.length || isSaving}
+                              onClick={() => {
+                                setSaveError(null)
+                                setCandidates(prev => setGroupChecked(prev, group.kind, true))
+                              }}
+                            >
+                              全选
+                            </button>
+                            <button
+                              type="button"
+                              className="ghost"
+                              disabled={groupChecked === 0 || isSaving}
+                              onClick={() =>
+                                setCandidates(prev => setGroupChecked(prev, group.kind, false))
+                              }
+                            >
+                              取消全选
+                            </button>
+                          </div>
+                        )}
+                      </div>
 
-              {urlFeedback && (
-                <p
-                  role={urlFeedback.tone === 'error' ? 'alert' : 'status'}
-                  className={`text-xs ${
-                    urlFeedback.tone === 'error' ? 'text-red-700' : 'text-slate-600'
-                  }`}
+                      {groupItems.length > 0 ? (
+                        <ul className="divide-y divide-slate-100">
+                          {groupItems.map(item => {
+                            const target =
+                              item.resource.kind === 'web' ? item.resource.url : item.resource.path
+                            return (
+                              <li
+                                key={item.key}
+                                className={`flex items-start gap-3 px-3.5 py-2.5 ${
+                                  item.checked ? 'bg-white' : 'bg-slate-50/70 opacity-70'
+                                }`}
+                              >
+                                <input
+                                  type="checkbox"
+                                  className="mt-1 shrink-0"
+                                  aria-label={`选择 ${item.resource.label}`}
+                                  checked={item.checked}
+                                  disabled={isSaving}
+                                  onChange={event => {
+                                    if (event.target.checked) setSaveError(null)
+                                    setCandidates(prev =>
+                                      toggleCandidate(prev, item.key, event.target.checked)
+                                    )
+                                  }}
+                                />
+                                <div className="min-w-0 flex-1 wrap-anywhere text-left">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-sm font-medium text-slate-800">
+                                      {item.resource.label}
+                                    </span>
+                                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
+                                      {originBadgeText(item.origin)}
+                                    </span>
+                                    {!item.checked && (
+                                      <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-700">
+                                        已排除
+                                      </span>
+                                    )}
+                                  </div>
+                                  <p className="mt-0.5 select-text text-xs leading-5 text-slate-500">
+                                    {target}
+                                  </p>
+                                </div>
+                                <button
+                                  type="button"
+                                  className="icon shrink-0"
+                                  aria-label={`移除 ${item.resource.label}`}
+                                  disabled={isSaving}
+                                  onClick={() => handleRemoveCandidate(item.key)}
+                                >
+                                  <X />
+                                </button>
+                              </li>
+                            )
+                          })}
+                        </ul>
+                      ) : (
+                        <p className="px-3.5 py-3 text-left text-xs text-slate-500">
+                          {group.emptyHint}
+                        </p>
+                      )}
+                    </section>
+                  )
+                })}
+              </div>
+
+              {saveError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-left text-xs leading-5 text-red-800"
                 >
-                  {urlFeedback.text}
-                </p>
-              )}
-              {pickerFeedback && (
-                <p role="alert" className="text-xs text-red-700">
-                  {pickerFeedback}
-                </p>
-              )}
-            </section>
-
-            <div className="flex items-center justify-between pt-1">
-              <p className="text-xs font-medium text-slate-600" aria-live="polite">
-                已选 {selectedCount} 项（共 {candidates.length} 项候选资源）
-              </p>
-              {candidates.length > 0 && (
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    className="ghost"
-                    disabled={selectedCount === candidates.length}
-                    onClick={() => setCandidates(prev => setAllChecked(prev, true))}
-                  >
-                    全部全选
-                  </button>
-                  <button
-                    type="button"
-                    className="ghost"
-                    disabled={selectedCount === 0}
-                    onClick={() => setCandidates(prev => setAllChecked(prev, false))}
-                  >
-                    全部取消
-                  </button>
+                  <AlertCircle className="mt-0.5 shrink-0 text-red-600" size={15} />
+                  <span className="wrap-anywhere select-text">{saveError}</span>
                 </div>
               )}
             </div>
 
-            <div className="space-y-3.5">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-100 px-6 py-3.5">
+              <span className="text-xs text-slate-500">
+                {!validateSnapshotName(snapshotName).ok
+                  ? '请填写快照名称后再提交'
+                  : selectedCount === 0
+                    ? '请至少勾选 1 项有效资源后再提交'
+                    : `确认后将保存已选的 ${selectedCount} 项资源`}
+              </span>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={isModalBusy}
+                  onClick={closeModal}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={isModalBusy}
+                  onClick={() => void handleSaveSnapshot()}
+                >
+                  {isSaving ? (
+                    <>
+                      <Loader2 className="animate-spin" />正在保存…
+                    </>
+                  ) : (
+                    `确认保存（${selectedCount}）`
+                  )}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {modal?.kind === 'edit' && (
+          <form onSubmit={event => void handleSubmitEdit(event)} className="flex flex-col">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-4">
+              <h2 id="panel-heading" className="text-lg font-semibold">
+                编辑快照信息
+              </h2>
+              <button
+                type="button"
+                className="icon"
+                aria-label="关闭面板"
+                disabled={editBusy}
+                onClick={closeModal}
+              >
+                <X />
+              </button>
+            </div>
+
+            <div className="space-y-3.5 px-6 py-4 text-left">
+              <label className="flex flex-col gap-1.5">
+                <span className="text-xs font-semibold text-slate-700">
+                  快照名称 <span className="text-red-600">*</span>
+                </span>
+                <input
+                  ref={editNameInputRef}
+                  type="text"
+                  aria-label="编辑快照名称"
+                  value={editName}
+                  disabled={editBusy}
+                  onChange={event => {
+                    setEditName(event.target.value)
+                    if (editError) setEditError(null)
+                  }}
+                />
+              </label>
+
+              <label className="flex flex-col gap-1.5">
+                <span className="text-xs font-semibold text-slate-700">下一步备注（可选）</span>
+                <input
+                  ref={editNextStepInputRef}
+                  type="text"
+                  aria-label="编辑下一步备注"
+                  placeholder="可留空"
+                  value={editNextStep}
+                  disabled={editBusy}
+                  onChange={event => setEditNextStep(event.target.value)}
+                />
+              </label>
+
+              <p className="text-xs text-slate-500">
+                修改名称与备注不会改变快照原有的资源清单及保存时的文件元数据。
+              </p>
+
+              {editError && (
+                <p role="alert" className="text-xs font-medium text-red-700">
+                  {editError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2.5 border-t border-slate-100 px-6 py-3.5">
+              <button
+                type="button"
+                className="secondary"
+                disabled={editBusy}
+                onClick={closeModal}
+              >
+                取消
+              </button>
+              <button type="submit" className="primary" disabled={editBusy}>
+                {editBusy ? (
+                  <>
+                    <Loader2 className="animate-spin" />保存中…
+                  </>
+                ) : (
+                  '保存修改'
+                )}
+              </button>
+            </div>
+          </form>
+        )}
+
+        {modal?.kind === 'delete' && (
+          <>
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-4">
+              <h2 id="panel-heading" className="text-lg font-semibold">
+                确认删除快照
+              </h2>
+              <button
+                type="button"
+                className="icon"
+                aria-label="关闭面板"
+                disabled={deleteBusy}
+                onClick={closeModal}
+              >
+                <X />
+              </button>
+            </div>
+
+            <div className="space-y-3 px-6 py-5 text-left">
+              <p className="wrap-anywhere text-sm text-slate-800">
+                确定删除快照“<span className="font-semibold">{modal.snapshot.name}</span>”吗？
+              </p>
+              <p className="text-xs leading-5 text-slate-500">
+                此操作只删除 ContextOS 中的本地快照记录（含 {modal.snapshot.resources.length}{' '}
+                项引用），不会删除或改动磁盘上的任何原始文件、文件夹与浏览器网页。
+              </p>
+              {deleteError && (
+                <p role="alert" className="text-xs font-medium text-red-700">
+                  {deleteError}
+                </p>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2.5 border-t border-slate-100 px-6 py-3.5">
+              <button
+                type="button"
+                className="secondary"
+                disabled={deleteBusy}
+                onClick={closeModal}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                className="danger"
+                disabled={deleteBusy}
+                onClick={() => void handleConfirmDelete()}
+              >
+                {deleteBusy ? (
+                  <>
+                    <Loader2 className="animate-spin" />删除中…
+                  </>
+                ) : (
+                  '确认删除'
+                )}
+              </button>
+            </div>
+          </>
+        )}
+
+        {modal?.kind === 'restore' && (
+          <>
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-4">
+              <div className="min-w-0 text-left">
+                <h2 id="panel-heading" className="truncate text-lg font-semibold">
+                  {modal.snapshot.name}
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  保存于 {formatSnapshotTime(modal.snapshot.createdAt)} · 共{' '}
+                  {modal.snapshot.resources.length} 项资料（只读预览，不会启动外部程序）
+                </p>
+              </div>
+              <button
+                type="button"
+                className="icon shrink-0"
+                aria-label="关闭面板"
+                onClick={closeModal}
+              >
+                <X />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-6 py-4 text-left">
+              <section className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5">
+                <p className="text-xs font-semibold text-indigo-900">下一步</p>
+                <p className="mt-1 wrap-anywhere text-sm font-medium text-slate-800">
+                  {modal.snapshot.nextStep || '未填写下一步备注'}
+                </p>
+              </section>
+
               {GROUPS.map(group => {
-                const groupItems = candidates.filter(item => item.resource.kind === group.kind)
-                const groupChecked = groupItems.filter(item => item.checked).length
+                const items = modal.snapshot.resources.filter(item => item.kind === group.kind)
+                if (items.length === 0) return null
                 return (
                   <section
                     key={group.kind}
-                    aria-label={`${group.title}分组`}
                     className="rounded-xl border border-slate-200"
                   >
-                    <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-3.5 py-2">
-                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-700">
-                        {group.kind === 'web' && <Globe className="text-indigo-500" size={15} />}
-                        {group.kind === 'folder' && <Folder className="text-indigo-500" size={15} />}
-                        {group.kind === 'file' && <FileText className="text-indigo-500" size={15} />}
-                        <span>
-                          {group.title}（已选 {groupChecked} / {groupItems.length}）
-                        </span>
-                      </div>
-                      {groupItems.length > 0 && (
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            className="ghost"
-                            disabled={groupChecked === groupItems.length}
-                            onClick={() =>
-                              setCandidates(prev => setGroupChecked(prev, group.kind, true))
-                            }
-                          >
-                            全选
-                          </button>
-                          <button
-                            type="button"
-                            className="ghost"
-                            disabled={groupChecked === 0}
-                            onClick={() =>
-                              setCandidates(prev => setGroupChecked(prev, group.kind, false))
-                            }
-                          >
-                            取消全选
-                          </button>
-                        </div>
-                      )}
+                    <div className="flex items-center gap-2 border-b border-slate-100 bg-slate-50/70 px-3.5 py-2 text-xs font-semibold text-slate-700">
+                      {group.kind === 'web' && <Globe className="text-indigo-500" size={15} />}
+                      {group.kind === 'folder' && <Folder className="text-indigo-500" size={15} />}
+                      {group.kind === 'file' && <FileText className="text-indigo-500" size={15} />}
+                      <span>
+                        {group.title}（{items.length}）
+                      </span>
                     </div>
-
-                    {groupItems.length > 0 ? (
-                      <ul className="divide-y divide-slate-100">
-                        {groupItems.map(item => {
-                          const target =
-                            item.resource.kind === 'web' ? item.resource.url : item.resource.path
-                          return (
-                            <li
-                              key={item.key}
-                              className={`flex items-start gap-3 px-3.5 py-2.5 ${
-                                item.checked ? 'bg-white' : 'bg-slate-50/70 opacity-70'
-                              }`}
-                            >
-                              <input
-                                type="checkbox"
-                                className="mt-1 shrink-0"
-                                aria-label={`选择 ${item.resource.label}`}
-                                checked={item.checked}
-                                onChange={event =>
-                                  setCandidates(prev =>
-                                    toggleCandidate(prev, item.key, event.target.checked)
-                                  )
-                                }
-                              />
-                              <div className="min-w-0 flex-1 wrap-anywhere">
-                                <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="text-sm font-medium text-slate-800">
-                                    {item.resource.label}
-                                  </span>
-                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
-                                    {originBadgeText(item.origin)}
-                                  </span>
-                                  {!item.checked && (
-                                    <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-700">
-                                      已排除
-                                    </span>
-                                  )}
-                                </div>
-                                <p className="mt-0.5 select-text text-xs leading-5 text-slate-500">
-                                  {target}
-                                </p>
-                              </div>
-                              <button
-                                type="button"
-                                className="icon shrink-0"
-                                aria-label={`移除 ${item.resource.label}`}
-                                onClick={() => handleRemoveCandidate(item.key)}
-                              >
-                                <X />
-                              </button>
-                            </li>
-                          )
-                        })}
-                      </ul>
-                    ) : (
-                      <p className="px-3.5 py-3 text-xs text-slate-500">{group.emptyHint}</p>
-                    )}
+                    <ul className="divide-y divide-slate-100">
+                      {items.map(item => (
+                        <li key={item.id} className="px-3.5 py-2.5 wrap-anywhere">
+                          <p className="text-sm font-medium text-slate-800">{item.label}</p>
+                          <p className="mt-0.5 select-text text-xs leading-5 text-slate-500">
+                            {item.kind === 'web' ? item.url : item.path}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
                   </section>
                 )
               })}
             </div>
-          </div>
-        ) : (
-          <div className="flex flex-col items-center overflow-y-auto px-6 py-10">
-            <History className="mb-4 text-indigo-500" size={40} strokeWidth={1.5} />
-            <h3 className="font-semibold">暂无可恢复的快照</h3>
-            <p className="mt-2 text-sm text-slate-500">
-              当前可在保存面板中采集与整理网页、目录和本地文件候选项。
-            </p>
-          </div>
-        )}
 
-        <div className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-100 px-6 py-3.5">
-          <span className="text-xs text-slate-500">
-            {panel === 'save' ? '关闭面板将清空本次候选列表，不会改动原资料。' : ''}
-          </span>
-          <button
-            type="button"
-            className="secondary"
-            disabled={pickingKind !== null}
-            onClick={closePanel}
-          >
-            关闭
-          </button>
-        </div>
+            <div className="flex shrink-0 justify-end border-t border-slate-100 px-6 py-3.5">
+              <button type="button" className="secondary" onClick={closeModal}>
+                关闭
+              </button>
+            </div>
+          </>
+        )}
       </dialog>
     </div>
   )

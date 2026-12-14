@@ -3,18 +3,21 @@
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
   color: #202339;
-  background: radial-gradient(ellipse at 50% 42%, #f2f1ff, transparent 57%), #fafafd;
+  background: radial-gradient(ellipse at 50% 38%, #f2f1ff, transparent 58%), #fafafd;
   user-select: none;
   -webkit-font-smoothing: antialiased;
 }
 header {
   -webkit-app-region: drag;
   height: 72px;
-  padding: 0 26px 0 105px;
-  background: #ffffffdb;
+  padding: 0 24px 0 98px;
+  background: #ffffffe6;
   border-bottom: 1px solid #e9e9f1;
 }
-.illustration { width: clamp(188px, 34vh, 256px); }
+.no-drag, header input, header label {
+  -webkit-app-region: no-drag;
+}
+.illustration { width: clamp(180px, 32vh, 244px); }
 button {
   -webkit-app-region: no-drag;
   cursor: pointer;
@@ -33,7 +36,7 @@ button {
 button svg { width: 17px; height: 17px; }
 button.large { height: 44px; padding: 0 22px; font-size: 15px; }
 button.large svg { width: 19px; height: 19px; }
-button.small { height: 30px; padding: 0 10px; font-size: 12px; gap: 5px; border-radius: 8px; }
+button.small { height: 32px; padding: 0 11px; font-size: 12.5px; gap: 5px; border-radius: 8px; }
 button.small svg { width: 14px; height: 14px; }
 button:focus-visible, input:focus-visible { outline: 3px solid #9d98ff; outline-offset: 2px; }
 button:active:not(:disabled) { transform: translateY(1px); }
@@ -44,11 +47,17 @@ button:disabled { opacity: .52; cursor: default; }
   box-shadow: inset 0 0 0 1px #392abc40, 0 3px 8px #4936dc22;
 }
 .primary:hover:not(:disabled) { background-color: #4435ca; box-shadow: 0 4px 12px #4936dc35; }
+.danger {
+  color: white;
+  background: #dc2626;
+  box-shadow: 0 2px 6px #dc262626;
+}
+.danger:hover:not(:disabled) { background-color: #b91c1c; }
 .secondary { background: white; border: 1px solid #dedfe9; color: #3e435b; box-shadow: 0 1px 3px #1b1c3408; }
 .ghost { background: transparent; color: #4a4f6a; height: 28px; padding: 0 8px; font-size: 12px; border-radius: 7px; }
 .icon { width: 30px; height: 30px; padding: 0; color: #626681; border-radius: 8px; }
 .icon:hover:not(:disabled), .secondary:hover:not(:disabled), .ghost:hover:not(:disabled) { background: #f4f4fc; }
-input[type="text"], input[type="url"] {
+input[type="text"], input[type="url"], input[type="search"] {
   user-select: text;
   height: 36px;
   padding: 0 12px;
@@ -65,13 +74,16 @@ input[type="checkbox"] {
   accent-color: #5547db;
 }
 dialog {
-  width: min(720px, 94vw);
-  max-height: min(660px, 90vh);
+  width: min(740px, 94vw);
+  max-height: min(680px, 90vh);
   margin: auto;
   border-radius: 18px;
   background: white;
   color: inherit;
   box-shadow: 0 24px 80px #14163633, 0 3px 12px #1416360d;
+}
+dialog.compact {
+  width: min(460px, 92vw);
 }
 dialog[open] { display: flex; flex-direction: column; }
 dialog::backdrop { background: #1f1e4038; backdrop-filter: blur(4px); }

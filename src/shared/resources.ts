@@ -1,4 +1,4 @@
-import type { CandidateResource, CandidateWeb } from './api'
+import type { CandidateResource, CandidateWeb, Resource, Snapshot } from './api'
 
 export type CandidateOrigin = 'chrome' | 'finder' | 'manual'
 
@@ -17,6 +17,73 @@ export function cleanTitle(rawTitle: string | undefined, fallback: string): stri
   if (typeof rawTitle !== 'string') return fallback
   const cleaned = rawTitle.replace(/[\r\n\t]+/g, ' ').trim()
   return cleaned || fallback
+}
+
+export function normalizeNextStep(raw: unknown): string {
+  if (typeof raw !== 'string') return ''
+  return raw.replace(/[\r\n\t]+/g, ' ').trim()
+}
+
+export function validateSnapshotName(
+  raw: unknown
+): { ok: true; name: string } | { ok: false; error: string } {
+  if (typeof raw !== 'string') {
+    return { ok: false, error: '快照名称不能为空' }
+  }
+  const name = raw.replace(/[\r\n\t]+/g, ' ').trim()
+  if (!name) {
+    return { ok: false, error: '快照名称不能为空' }
+  }
+  return { ok: true, name }
+}
+
+export function formatDefaultSnapshotName(date: Date = new Date()): string {
+  const month = date.getMonth() + 1
+  const day = date.getDate()
+  const hours = String(date.getHours()).padStart(2, '0')
+  const minutes = String(date.getMinutes()).padStart(2, '0')
+  return `${month} 月 ${day} 日 ${hours}:${minutes}`
+}
+
+export function formatSnapshotTime(isoString: string): string {
+  const date = new Date(isoString)
+  if (Number.isNaN(date.getTime())) return isoString
+  const year = date.getFullYear()
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  const hours = String(date.getHours()).padStart(2, '0')
+  const minutes = String(date.getMinutes()).padStart(2, '0')
+  return `${year}-${month}-${day} ${hours}:${minutes}`
+}
+
+export function countSnapshotResources(resources: readonly Resource[]): {
+  web: number
+  folder: number
+  file: number
+} {
+  let web = 0
+  let folder = 0
+  let file = 0
+  for (const item of resources) {
+    if (item.kind === 'web') web += 1
+    else if (item.kind === 'folder') folder += 1
+    else if (item.kind === 'file') file += 1
+  }
+  return { web, folder, file }
+}
+
+export function sortSnapshotsDesc(snapshots: readonly Snapshot[]): Snapshot[] {
+  return [...snapshots].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
+}
+
+export function filterSnapshots(snapshots: readonly Snapshot[], query: string): Snapshot[] {
+  const trimmed = query.trim().toLowerCase()
+  if (!trimmed) return [...snapshots]
+  const keywords = trimmed.split(/\s+/).filter(Boolean)
+  return snapshots.filter(snapshot => {
+    const haystack = `${snapshot.name}\n${snapshot.nextStep}`.toLowerCase()
+    return keywords.every(keyword => haystack.includes(keyword))
+  })
 }
 
 export function parseWebCandidate(rawUrl: unknown, rawTitle?: unknown): ParseWebResult {
@@ -51,13 +118,13 @@ export function parseWebCandidate(rawUrl: unknown, rawTitle?: unknown): ParseWeb
   }
 }
 
-export function resourceKey(resource: CandidateResource): string {
+export function resourceKey(resource: CandidateResource | Resource): string {
   return resource.kind === 'web'
     ? `web:${resource.url}`
     : `${resource.kind}:${resource.path}`
 }
 
-export function dedupeResources<T extends CandidateResource>(items: readonly T[]): T[] {
+export function dedupeResources<T extends CandidateResource | Resource>(items: readonly T[]): T[] {
   const seen = new Set<string>()
   const unique: T[] = []
   for (const item of items) {

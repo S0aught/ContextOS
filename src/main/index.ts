@@ -4,13 +4,18 @@ import { pathToFileURL } from 'node:url'
 import {
   captureSourceChannel,
   captureSourcesChannel,
+  deleteSnapshotChannel,
   extensions,
+  listSnapshotsChannel,
   pickChannel,
+  saveSnapshotChannel,
+  updateNoteChannel,
   type CaptureSource
 } from '../shared/api'
 import { captureSource, captureSources } from './capture'
 import { pickResources } from './picker'
 import { selfCheck } from './self-check'
+import { createSnapshotStore } from './storage'
 
 const devURL = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
 const home = new URL(devURL || pathToFileURL(join(__dirname, '../renderer/index.html'))).href
@@ -62,18 +67,23 @@ function createWindow() {
 }
 
 function start() {
+  const store = createSnapshotStore(app.getPath('userData'))
+
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       { label: 'ContextOS', submenu: [{ label: '退出 ContextOS', role: 'quit' }] },
-      { label: '编辑', submenu: [
-        { label: '撤销', role: 'undo' },
-        { label: '重做', role: 'redo' },
-        { type: 'separator' },
-        { label: '剪切', role: 'cut' },
-        { label: '复制', role: 'copy' },
-        { label: '粘贴', role: 'paste' },
-        { label: '全选', role: 'selectAll' }
-      ] },
+      {
+        label: '编辑',
+        submenu: [
+          { label: '撤销', role: 'undo' },
+          { label: '重做', role: 'redo' },
+          { type: 'separator' },
+          { label: '剪切', role: 'cut' },
+          { label: '复制', role: 'copy' },
+          { label: '粘贴', role: 'paste' },
+          { label: '全选', role: 'selectAll' }
+        ]
+      },
       {
         label: '窗口',
         submenu: [
@@ -116,6 +126,26 @@ function start() {
         filters: [{ name: '资料文件', extensions }]
       })
     )
+  })
+
+  ipcMain.handle(listSnapshotsChannel, event => {
+    assertTrustedSender(event)
+    return store.listSnapshots()
+  })
+
+  ipcMain.handle(saveSnapshotChannel, (event, input: unknown) => {
+    assertTrustedSender(event)
+    return store.saveSnapshot(input)
+  })
+
+  ipcMain.handle(updateNoteChannel, (event, id: unknown, name: unknown, nextStep: unknown) => {
+    assertTrustedSender(event)
+    return store.updateNote(id, name, nextStep)
+  })
+
+  ipcMain.handle(deleteSnapshotChannel, (event, id: unknown) => {
+    assertTrustedSender(event)
+    return store.deleteSnapshot(id)
   })
 
   createWindow()

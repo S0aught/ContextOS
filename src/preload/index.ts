@@ -2,18 +2,38 @@ import { contextBridge, ipcRenderer } from 'electron'
 import {
   captureSourceChannel,
   captureSourcesChannel,
+  deleteSnapshotChannel,
+  listSnapshotsChannel,
   pickChannel,
+  saveSnapshotChannel,
+  updateNoteChannel,
   type CaptureSource,
   type ContextAPI,
-  type PickKind
+  type PickKind,
+  type SaveSnapshotInput
 } from '../shared/api'
 
+async function invokeClean<T>(channel: string, ...args: unknown[]): Promise<T> {
+  try {
+    return (await ipcRenderer.invoke(channel, ...args)) as T
+  } catch (error) {
+    const raw = error instanceof Error ? error.message : String(error)
+    const cleaned = raw.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '').trim()
+    throw new Error(cleaned || '操作未能完成')
+  }
+}
+
 const api: ContextAPI = {
-  captureSources: () => ipcRenderer.invoke(captureSourcesChannel),
+  captureSources: () => invokeClean(captureSourcesChannel),
   captureSource: ((source: CaptureSource) =>
-    ipcRenderer.invoke(captureSourceChannel, source)) as ContextAPI['captureSource'],
+    invokeClean(captureSourceChannel, source)) as ContextAPI['captureSource'],
   pickResources: ((kind: PickKind) =>
-    ipcRenderer.invoke(pickChannel, kind)) as ContextAPI['pickResources']
+    invokeClean(pickChannel, kind)) as ContextAPI['pickResources'],
+  listSnapshots: () => invokeClean(listSnapshotsChannel),
+  saveSnapshot: (input: SaveSnapshotInput) => invokeClean(saveSnapshotChannel, input),
+  updateNote: (id: string, name: string, nextStep: string) =>
+    invokeClean(updateNoteChannel, id, name, nextStep),
+  deleteSnapshot: (id: string) => invokeClean(deleteSnapshotChannel, id)
 }
 
 contextBridge.exposeInMainWorld('contextOS', api)
