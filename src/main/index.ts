@@ -168,9 +168,9 @@ function start() {
     return restorer.previewRestore(id)
   })
 
-  ipcMain.handle(restoreSelectedChannel, (event, id: unknown, resourceIds: unknown) => {
+  ipcMain.handle(restoreSelectedChannel, (event, id: unknown, resourceIds: unknown, versions: unknown) => {
     assertTrustedSender(event)
-    return restorer.restoreSelected(id, resourceIds)
+    return restorer.restoreSelected(id, resourceIds, versions)
   })
 
   createWindow()

@@ -150,6 +150,48 @@ describe('恢复只读预览与变化检测 (T04)', () => {
 })
 
 describe('选择性批量恢复、失败隔离、防双击与仅重试失败项 (T05)', () => {
+  test('预览后变化的文件须单独确认，修改时间再次变化时旧确认和重试均不能打开', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'contextos-confirm-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const path = join(dir, '记录.txt')
+    await writeFile(path, 'A')
+    const store = createSnapshotStore(dir)
+    const saved = await store.saveSnapshot({
+      name: '确认当前版本',
+      resources: [
+        { kind: 'file', label: '记录.txt', path },
+        { kind: 'folder', label: '目录', path: dir }
+      ]
+    })
+    const opened: string[] = []
+    const service = createRestoreService(store, {
+      openExternal: async () => undefined,
+      openPath: async target => { opened.push(target); return '' }
+    })
+    const preview = await service.previewRestore(saved.id)
+    const ids = preview.items.filter(i => i.defaultChecked).map(i => i.resource.id)
+    const id = ids[0]
+    await writeFile(path, 'BC')
+    const first = await service.restoreSelected(saved.id, ids)
+    expect(opened).toEqual([dir])
+    expect(first).toMatchObject({ openedCount: 1, failedCount: 1, failedItems: [
+      { resourceId: id, changedItem: { status: 'modified', defaultChecked: false } }
+    ] })
+    const version = first.failedItems[0].changedItem!.modifiedVersion!
+    expect(version).toBeTruthy()
+    expect((await service.restoreSelected(saved.id, [id])).failedCount).toBe(1)
+    const future = new Date(Date.now() + 10000)
+    await utimes(path, future, future)
+    const stale = await service.restoreSelected(saved.id, [id], { [id]: version })
+    expect(stale.failedCount).toBe(1)
+    expect(opened).toEqual([dir])
+    const latest = (await service.previewRestore(saved.id)).items[0].modifiedVersion!
+    expect(latest).not.toBe(version)
+    const confirmed = await service.restoreSelected(saved.id, [id], { [id]: latest })
+    expect(confirmed.openedCount).toBe(1)
+    expect(opened).toEqual([dir, path])
+  })
+
   test('勾选多项后在执行前移走一项、双击并发调用、openPath 返回错误文字及仅重试失败项', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'contextos-exec-store-'))
     const workDir = await mkdtemp(join(tmpdir(), 'contextos-exec-work-'))

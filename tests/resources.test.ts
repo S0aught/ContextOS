@@ -244,6 +244,14 @@ describe('恢复面板勾选策略：默认选择、全选可用项与重新检�
     expect([...keepConfirmed]).toEqual(['w1', 'f-mod'])
   })
 
+  test('重新检查只保留同一版本的手动确认', () => {
+    const before = { ...sampleItems[1]!, modifiedVersion: '31:200' }
+    const after = { ...before, modifiedVersion: '31:201' }
+    const selected = new Set(['f-mod'])
+    expect([...reconcileRestoreSelection([before], selected, [before])]).toEqual(['f-mod'])
+    expect([...reconcileRestoreSelection([before], selected, [after])]).toEqual([])
+  })
+
   test('重新检查时：恢复可用的文件自动选中，新发生修改的文件取消勾选待确认', () => {
     const prevSelected = new Set(['w1'])
     const nextItems: RestorePreviewItem[] = [

@@ -23,7 +23,11 @@ export interface RestoreOpeners {
 
 export interface RestoreService {
   previewRestore(snapshotId: unknown): Promise<RestorePreview>
-  restoreSelected(snapshotId: unknown, resourceIds: unknown): Promise<RestoreExecutionResult>
+  restoreSelected(
+    snapshotId: unknown,
+    resourceIds: unknown,
+    confirmedVersions?: unknown
+  ): Promise<RestoreExecutionResult>
 }
 
 function describeFsError(error: unknown, kindLabel: '文件' | '目录'): string {
@@ -238,6 +242,8 @@ async function inspectFileResource(resource: FileResource): Promise<RestorePrevi
     }
   }
 
+  // 仅用于本次预览和确认，保留快照中原始的比较基准。
+  const modifiedVersion = `${info.size}:${info.mtimeMs}`
   const hasValidBaseline =
     typeof resource.size === 'number' &&
     Number.isFinite(resource.size) &&
@@ -250,6 +256,7 @@ async function inspectFileResource(resource: FileResource): Promise<RestorePrevi
     return {
       resource: normalizedResource,
       status: 'modified',
+      modifiedVersion,
       statusText: '可能已修改',
       reason: '比较信息不足，勾选后将打开当前版本',
       selectable: true,
@@ -270,6 +277,7 @@ async function inspectFileResource(resource: FileResource): Promise<RestorePrevi
     return {
       resource: normalizedResource,
       status: 'modified',
+      modifiedVersion,
       statusText: '可能已修改',
       reason: `${detail}，勾选后将打开当前版本`,
       selectable: true,
@@ -327,7 +335,8 @@ export function createRestoreService(
 
     async restoreSelected(
       rawSnapshotId: unknown,
-      rawResourceIds: unknown
+      rawResourceIds: unknown,
+      rawVersions: unknown = {}
     ): Promise<RestoreExecutionResult> {
       if (executing) {
         throw new Error('正在执行恢复操作，请勿重复点击')
@@ -346,6 +355,16 @@ export function createRestoreService(
 
       if (requestedIds.size === 0) {
         throw new Error('请至少选择一项要恢复的资源')
+      }
+      if (!rawVersions || typeof rawVersions !== 'object' || Array.isArray(rawVersions)) {
+        throw new Error('文件版本确认格式无效')
+      }
+      const confirmedVersions = new Map<string, string>()
+      for (const [id, version] of Object.entries(rawVersions)) {
+        if (!requestedIds.has(id) || typeof version !== 'string') {
+          throw new Error('文件版本确认无效')
+        }
+        confirmedVersions.set(id, version)
       }
 
       executing = true
@@ -391,6 +410,21 @@ export function createRestoreService(
               label: resource.label,
               target: displayTarget,
               reason: inspected.reason ?? '目标当前无法访问'
+            })
+            continue
+          }
+
+          if (
+            inspected.status === 'modified' &&
+            (!inspected.modifiedVersion || confirmedVersions.get(resource.id) !== inspected.modifiedVersion)
+          ) {
+            failedItems.push({
+              resourceId: resource.id,
+              kind: resource.kind,
+              label: resource.label,
+              target: displayTarget,
+              reason: '文件已变化，未打开。请重新勾选以确认当前版本。',
+              changedItem: inspected
             })
             continue
           }

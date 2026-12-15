@@ -98,6 +98,7 @@ export type RestoreItemStatus = 'ready' | 'modified' | 'unavailable'
 export interface RestorePreviewItem {
   resource: Resource
   status: RestoreItemStatus
+  modifiedVersion?: string
   statusText: string
   reason?: string
   selectable: boolean
@@ -111,6 +112,7 @@ export interface RestorePreview {
 
 export interface RestoreFailedItem {
   resourceId: string
+  changedItem?: RestorePreviewItem
   kind: Resource['kind']
   label: string
   target: string
@@ -139,5 +141,9 @@ export interface ContextAPI {
   updateNote(id: string, name: string, nextStep: string): Promise<Snapshot>
   deleteSnapshot(id: string): Promise<void>
   previewRestore(id: string): Promise<RestorePreview>
-  restoreSelected(id: string, resourceIds: string[]): Promise<RestoreExecutionResult>
+  restoreSelected(
+    id: string,
+    resourceIds: string[],
+    confirmedVersions?: Record<string, string>
+  ): Promise<RestoreExecutionResult>
 }

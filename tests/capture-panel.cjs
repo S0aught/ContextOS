@@ -233,6 +233,7 @@ async function exerciseRestorePanel() {
     [...document.querySelectorAll('dialog button')].find(btn => btn.textContent.includes(text))
 
   const restoreCalls = []
+  const confirmations = []
   let failCsvOnce = true
 
   const snapshot = {
@@ -273,6 +274,7 @@ async function exerciseRestorePanel() {
           {
             resource: snapshot.resources[2],
             status: 'modified',
+            modifiedVersion: '41:101',
             statusText: '可能已修改',
             reason: '文件大小与保存时不同，勾选后将打开当前版本',
             selectable: true,
@@ -289,9 +291,21 @@ async function exerciseRestorePanel() {
         ]
       }
     },
-    async restoreSelected(_id, resourceIds) {
+    async restoreSelected(_id, resourceIds, versions) {
       restoreCalls.push([...resourceIds])
+      confirmations.push(versions)
       await new Promise(resolve => setTimeout(resolve, 25))
+      if (restoreCalls.length === 3) {
+        const changedItem = (await window.contextOS.previewRestore()).items[2]
+        changedItem.modifiedVersion = '42:102'
+        return {
+          snapshotId: snapshot.id, openedCount: 0, skippedCount: 3, failedCount: 1,
+          openedIds: [], failedItems: [{
+            resourceId: 'r-mod', kind: 'file', label: 'latency.csv', target: '/tmp/lab/latency.csv',
+            reason: '文件已变化，未打开。请重新勾选以确认当前版本。', changedItem
+          }]
+        }
+      }
       if (failCsvOnce && resourceIds.includes('r-mod')) {
         failCsvOnce = false
         return {
@@ -382,6 +396,25 @@ async function exerciseRestorePanel() {
   }
   if (!dialog.textContent.includes('失败 0 项')) {
     throw Error('重试失败项成功后结果未更新')
+  }
+  if (confirmations.some(v => v['r-mod'] !== '41:101' || Object.keys(v).length !== 1)) {
+    throw Error('手动确认的版本未正确传递')
+  }
+
+  await click(modBox)
+  await click(findDialogBtn('恢复所选（1）'))
+  await new Promise(resolve => setTimeout(resolve, 60))
+  await flush()
+  if (modBox.checked || !findDialogBtn('只重试失败项（0）')?.disabled ||
+      !dialog.textContent.includes('请重新勾选')) {
+    throw Error('预览后发生变化的文件必须取消勾选，禁止直接重试')
+  }
+  await click(modBox)
+  await click(findDialogBtn('只重试失败项（1）'))
+  await new Promise(resolve => setTimeout(resolve, 60))
+  await flush()
+  if (confirmations[3]?.['r-mod'] !== '42:102' || restoreCalls[3].join() !== 'r-mod') {
+    throw Error('再次确认时应仅重试新版本')
   }
 
   await click(document.querySelector('[aria-label="关闭面板"]'))

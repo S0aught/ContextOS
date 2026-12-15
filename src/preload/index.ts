@@ -37,8 +37,8 @@ const api: ContextAPI = {
     invokeClean(updateNoteChannel, id, name, nextStep),
   deleteSnapshot: (id: string) => invokeClean(deleteSnapshotChannel, id),
   previewRestore: (id: string) => invokeClean(previewRestoreChannel, id),
-  restoreSelected: (id: string, resourceIds: string[]) =>
-    invokeClean(restoreSelectedChannel, id, resourceIds)
+  restoreSelected: (id, resourceIds, confirmedVersions) =>
+    invokeClean(restoreSelectedChannel, id, resourceIds, confirmedVersions)
 }
 
 contextBridge.exposeInMainWorld('contextOS', api)

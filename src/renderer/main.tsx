@@ -455,8 +455,31 @@ function App() {
     setRestoreError(null)
 
     try {
-      const result = await window.contextOS.restoreSelected(snapshotId, resourceIds)
+      const confirmedVersions: Record<string, string> = {}
+      const requested = new Set(resourceIds)
+      for (const { resource, status, modifiedVersion } of previewItems) {
+        if (status === 'modified' && modifiedVersion && requested.has(resource.id) &&
+            restoreSelectedIds.has(resource.id)) {
+          confirmedVersions[resource.id] = modifiedVersion
+        }
+      }
+      const result = await window.contextOS.restoreSelected(snapshotId, resourceIds, confirmedVersions)
       if (sessionRef.current !== session) return
+      const changed = new Map(
+        result.failedItems.flatMap(item => item.changedItem ? [[item.resourceId, item.changedItem] as const] : [])
+      )
+      if (changed.size > 0 && restorePreview) {
+        setRestorePreview({
+          ...restorePreview,
+          items: previewItems.map(item => changed.get(item.resource.id) ?? item)
+        })
+      }
+      setRestoreSelectedIds(current => {
+        const next = new Set(current)
+        for (const id of result.openedIds) next.delete(id)
+        for (const id of changed.keys()) next.delete(id)
+        return next
+      })
       setRestoreResult(result)
       restoreBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
     } catch (error) {
@@ -702,6 +725,9 @@ function App() {
   const failedReasonById = new Map(
     (restoreResult?.failedItems ?? []).map(item => [item.resourceId, item.reason])
   )
+  const retryIds = (restoreResult?.failedItems ?? [])
+    .map(item => item.resourceId)
+    .filter(id => restoreSelectedIds.has(id))
 
   return (
     <div className="flex h-dvh flex-col">
@@ -1590,13 +1616,8 @@ function App() {
                       <button
                         type="button"
                         className="secondary small"
-                        disabled={restoreBusy}
-                        onClick={() =>
-                          void executeRestoreBatch(
-                            restoreResult.failedItems.map(item => item.resourceId),
-                            true
-                          )
-                        }
+                        disabled={restoreBusy || restoreLoading || retryIds.length === 0}
+                        onClick={() => void executeRestoreBatch(retryIds, true)}
                       >
                         {restoreBusy && retryingFailed ? (
                           <>
@@ -1605,7 +1626,7 @@ function App() {
                         ) : (
                           <>
                             <RefreshCw size={13} />
-                            只重试失败项（{restoreResult.failedItems.length}）
+                            只重试失败项（{retryIds.length}）
                           </>
                         )}
                       </button>

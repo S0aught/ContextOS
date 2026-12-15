@@ -262,8 +262,11 @@ export function reconcileRestoreSelection(
       if (item.status === 'ready') nextSelected.add(id)
       continue
     }
-    if (prev.status === 'ready' && item.status === 'modified') {
-      // 重新检查时发现文件刚发生变化，需取消默认勾选由用户单独确认
+    if (
+      item.status === 'modified' &&
+      (prev.status !== 'modified' || !item.modifiedVersion || prev.modifiedVersion !== item.modifiedVersion)
+    ) {
+      // 仅保留对同一版本的单独确认。
       continue
     }
     if (prevSelected.has(id)) {
