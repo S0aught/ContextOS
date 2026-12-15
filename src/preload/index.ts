@@ -5,6 +5,8 @@ import {
   deleteSnapshotChannel,
   listSnapshotsChannel,
   pickChannel,
+  previewRestoreChannel,
+  restoreSelectedChannel,
   saveSnapshotChannel,
   updateNoteChannel,
   type CaptureSource,
@@ -33,7 +35,10 @@ const api: ContextAPI = {
   saveSnapshot: (input: SaveSnapshotInput) => invokeClean(saveSnapshotChannel, input),
   updateNote: (id: string, name: string, nextStep: string) =>
     invokeClean(updateNoteChannel, id, name, nextStep),
-  deleteSnapshot: (id: string) => invokeClean(deleteSnapshotChannel, id)
+  deleteSnapshot: (id: string) => invokeClean(deleteSnapshotChannel, id),
+  previewRestore: (id: string) => invokeClean(previewRestoreChannel, id),
+  restoreSelected: (id: string, resourceIds: string[]) =>
+    invokeClean(restoreSelectedChannel, id, resourceIds)
 }
 
 contextBridge.exposeInMainWorld('contextOS', api)

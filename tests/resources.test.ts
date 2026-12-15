@@ -1,12 +1,15 @@
 import { describe, expect, test } from 'vitest'
-import type { Snapshot } from '../src/shared/api'
+import type { RestorePreviewItem, Snapshot } from '../src/shared/api'
 import {
   countSnapshotResources,
   filterSnapshots,
   formatDefaultSnapshotName,
+  initialRestoreSelection,
   mergeCandidates,
   parseWebCandidate,
+  reconcileRestoreSelection,
   removeCandidate,
+  selectReadyRestoreItems,
   setGroupChecked,
   toggleCandidate,
   validateSnapshotName,
@@ -184,5 +187,106 @@ describe('候选资料合并、去重与乱序返回状态保持', () => {
 
     const webCheckedAgain = setGroupChecked(webUnchecked, 'web', true)
     expect(webCheckedAgain.map(item => item.checked)).toEqual([true, true, true])
+  })
+})
+
+describe('恢复面板勾选策略：默认选择、全选可用项与重新检查状态对齐', () => {
+  const sampleItems: RestorePreviewItem[] = [
+    {
+      resource: { id: 'w1', kind: 'web', label: '网页', url: 'https://example.com/' },
+      status: 'ready',
+      statusText: '合法网页',
+      selectable: true,
+      defaultChecked: true
+    },
+    {
+      resource: {
+        id: 'f-mod',
+        kind: 'file',
+        label: 'latency.csv',
+        path: '/tmp/latency.csv',
+        size: 30,
+        mtimeMs: 100
+      },
+      status: 'modified',
+      statusText: '可能已修改',
+      reason: '文件大小与保存时不同，勾选后将打开当前版本',
+      selectable: true,
+      defaultChecked: false
+    },
+    {
+      resource: {
+        id: 'f-miss',
+        kind: 'file',
+        label: '补充说明.txt',
+        path: '/tmp/补充说明.txt',
+        size: 10,
+        mtimeMs: 100
+      },
+      status: 'unavailable',
+      statusText: '无法访问',
+      reason: '文件不存在或已被移走',
+      selectable: false,
+      defaultChecked: false
+    }
+  ]
+
+  test('默认仅勾选 ready 项，全选可用项不会自动勾选未经确认的已修改文件', () => {
+    const initial = initialRestoreSelection(sampleItems)
+    expect([...initial]).toEqual(['w1'])
+
+    // 清空后点击“全选可用项”，仅 w1 被选上，f-mod 仍须单独确认
+    const afterSelectReady = selectReadyRestoreItems(sampleItems, new Set())
+    expect([...afterSelectReady]).toEqual(['w1'])
+
+    // 用户若已手动勾选 f-mod，再点“全选可用项”会保留用户对 f-mod 的确认
+    const keepConfirmed = selectReadyRestoreItems(sampleItems, new Set(['f-mod']))
+    expect([...keepConfirmed]).toEqual(['w1', 'f-mod'])
+  })
+
+  test('重新检查时：恢复可用的文件自动选中，新发生修改的文件取消勾选待确认', () => {
+    const prevSelected = new Set(['w1'])
+    const nextItems: RestorePreviewItem[] = [
+      sampleItems[0]!,
+      // 原本缺失的 f-miss 被找回且未变化 -> 自动勾选
+      {
+        ...sampleItems[2]!,
+        status: 'ready',
+        statusText: '未发现变化',
+        selectable: true,
+        defaultChecked: true
+      },
+      // 新增一个从 ready 变为 modified 的项 -> 应自动取消勾选
+      {
+        resource: {
+          id: 'w1-file',
+          kind: 'file',
+          label: '记录.txt',
+          path: '/tmp/记录.txt',
+          size: 12,
+          mtimeMs: 200
+        },
+        status: 'modified',
+        statusText: '可能已修改',
+        selectable: true,
+        defaultChecked: false
+      }
+    ]
+    const prevWithReadyFile: RestorePreviewItem[] = [
+      ...sampleItems,
+      {
+        resource: nextItems[2]!.resource,
+        status: 'ready',
+        statusText: '未发现变化',
+        selectable: true,
+        defaultChecked: true
+      }
+    ]
+    const reconciled = reconcileRestoreSelection(
+      prevWithReadyFile,
+      new Set([...prevSelected, 'w1-file']),
+      nextItems
+    )
+    expect([...reconciled]).toEqual(['w1', 'f-miss'])
   })
 })

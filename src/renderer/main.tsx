@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   AlertCircle,
+  AlertTriangle,
   CheckCircle2,
   Clock,
   Compass,
@@ -29,6 +30,8 @@ import {
   type CaptureSource,
   type ContextAPI,
   type PickKind,
+  type RestoreExecutionResult,
+  type RestorePreview,
   type Snapshot,
   type SourceCaptureResult
 } from '../shared/api'
@@ -37,9 +40,12 @@ import {
   filterSnapshots,
   formatDefaultSnapshotName,
   formatSnapshotTime,
+  initialRestoreSelection,
   mergeCandidates,
   parseWebCandidate,
+  reconcileRestoreSelection,
   removeCandidate,
+  selectReadyRestoreItems,
   setAllChecked,
   setGroupChecked,
   sortSnapshotsDesc,
@@ -213,6 +219,15 @@ function App() {
   const [isSaving, setIsSaving] = useState<boolean>(false)
   const [saveError, setSaveError] = useState<string | null>(null)
 
+  // 恢复面板状态
+  const [restorePreview, setRestorePreview] = useState<RestorePreview | null>(null)
+  const [restoreLoading, setRestoreLoading] = useState<boolean>(false)
+  const [restoreSelectedIds, setRestoreSelectedIds] = useState<Set<string>>(() => new Set())
+  const [restoreBusy, setRestoreBusy] = useState<boolean>(false)
+  const [retryingFailed, setRetryingFailed] = useState<boolean>(false)
+  const [restoreError, setRestoreError] = useState<string | null>(null)
+  const [restoreResult, setRestoreResult] = useState<RestoreExecutionResult | null>(null)
+
   // 编辑与删除对话框状态
   const [editName, setEditName] = useState<string>('')
   const [editNextStep, setEditNextStep] = useState<string>('')
@@ -222,6 +237,7 @@ function App() {
   const [deleteBusy, setDeleteBusy] = useState<boolean>(false)
 
   const modalRef = useRef<HTMLDialogElement>(null)
+  const restoreBodyRef = useRef<HTMLDivElement>(null)
   const saveNameInputRef = useRef<HTMLInputElement>(null)
   const editNameInputRef = useRef<HTMLInputElement>(null)
   const editNextStepInputRef = useRef<HTMLInputElement>(null)
@@ -232,6 +248,7 @@ function App() {
   const savingLockRef = useRef(false)
   const editLockRef = useRef(false)
   const deleteLockRef = useRef(false)
+  const restoreLockRef = useRef(false)
 
   async function refreshSnapshots() {
     if (!window.contextOS?.listSnapshots) {
@@ -324,15 +341,23 @@ function App() {
     void runSourceCapture('finder', session)
   }
 
+  function hasActiveLock(): boolean {
+    return (
+      pickingKind !== null ||
+      savingLockRef.current ||
+      editLockRef.current ||
+      deleteLockRef.current ||
+      restoreLockRef.current
+    )
+  }
+
   function openSavePanel() {
     setOpenMenuId(null)
     if (modal?.kind === 'save') {
       modalRef.current?.focus()
       return
     }
-    if (pickingKind !== null || savingLockRef.current || editLockRef.current || deleteLockRef.current) {
-      return
-    }
+    if (hasActiveLock()) return
 
     const session = ++sessionRef.current
     dismissedKeysRef.current = new Set()
@@ -362,16 +387,93 @@ function App() {
     }
   }
 
+  async function loadRestorePreview(snapshotId: string, session: number, preserveSelection: boolean) {
+    setRestoreLoading(true)
+    setRestoreError(null)
+    try {
+      const nextPreview = await window.contextOS.previewRestore(snapshotId)
+      if (sessionRef.current !== session) return
+      setRestorePreview(prev => {
+        if (preserveSelection && prev) {
+          setRestoreSelectedIds(currentSelected =>
+            reconcileRestoreSelection(prev.items, currentSelected, nextPreview.items)
+          )
+        } else {
+          setRestoreSelectedIds(initialRestoreSelection(nextPreview.items))
+        }
+        return nextPreview
+      })
+    } catch (error) {
+      if (sessionRef.current !== session) return
+      setRestoreError(extractMessage(error, '读取恢复预览失败'))
+    } finally {
+      if (sessionRef.current === session) {
+        setRestoreLoading(false)
+      }
+    }
+  }
+
   function openRestorePreview(snapshot: Snapshot) {
     setOpenMenuId(null)
-    if (savingLockRef.current || editLockRef.current || deleteLockRef.current) return
-    ++sessionRef.current
+    if (hasActiveLock()) return
+    const session = ++sessionRef.current
+    setRestorePreview(null)
+    setRestoreSelectedIds(new Set())
+    setRestoreBusy(false)
+    setRetryingFailed(false)
+    setRestoreError(null)
+    setRestoreResult(null)
     setModal({ kind: 'restore', snapshot })
+    void loadRestorePreview(snapshot.id, session, false)
+  }
+
+  function handleRecheckRestore() {
+    if (!modal || modal.kind !== 'restore' || restoreLockRef.current || restoreLoading) return
+    setRestoreResult(null)
+    void loadRestorePreview(modal.snapshot.id, sessionRef.current, true)
+  }
+
+  function toggleRestoreItem(resourceId: string, checked: boolean) {
+    if (restoreLockRef.current) return
+    setRestoreSelectedIds(prev => {
+      const next = new Set(prev)
+      if (checked) next.add(resourceId)
+      else next.delete(resourceId)
+      return next
+    })
+  }
+
+  async function executeRestoreBatch(resourceIds: string[], isRetryOnly: boolean) {
+    if (!modal || modal.kind !== 'restore' || restoreLockRef.current) return
+    if (resourceIds.length === 0) return
+
+    const session = sessionRef.current
+    const snapshotId = modal.snapshot.id
+    restoreLockRef.current = true
+    setRestoreBusy(true)
+    setRetryingFailed(isRetryOnly)
+    setRestoreError(null)
+
+    try {
+      const result = await window.contextOS.restoreSelected(snapshotId, resourceIds)
+      if (sessionRef.current !== session) return
+      setRestoreResult(result)
+      restoreBodyRef.current?.scrollTo({ top: 0, behavior: 'smooth' })
+    } catch (error) {
+      if (sessionRef.current !== session) return
+      setRestoreError(extractMessage(error, '执行恢复失败，请重试'))
+    } finally {
+      restoreLockRef.current = false
+      if (sessionRef.current === session) {
+        setRestoreBusy(false)
+        setRetryingFailed(false)
+      }
+    }
   }
 
   function openEditModal(snapshot: Snapshot, focusField: 'name' | 'nextStep') {
     setOpenMenuId(null)
-    if (savingLockRef.current || editLockRef.current || deleteLockRef.current) return
+    if (hasActiveLock()) return
     ++sessionRef.current
     setEditName(snapshot.name)
     setEditNextStep(snapshot.nextStep)
@@ -382,7 +484,7 @@ function App() {
 
   function openDeleteModal(snapshot: Snapshot) {
     setOpenMenuId(null)
-    if (savingLockRef.current || editLockRef.current || deleteLockRef.current) return
+    if (hasActiveLock()) return
     ++sessionRef.current
     setDeleteError(null)
     setDeleteBusy(false)
@@ -390,14 +492,7 @@ function App() {
   }
 
   function closeModal() {
-    if (
-      pickingKind !== null ||
-      savingLockRef.current ||
-      editLockRef.current ||
-      deleteLockRef.current
-    ) {
-      return
-    }
+    if (hasActiveLock()) return
     ++sessionRef.current
     requestRef.current = {
       chrome: requestRef.current.chrome + 1,
@@ -415,6 +510,10 @@ function App() {
     setUrlTitleInput('')
     setUrlFeedback(null)
     setSaveError(null)
+    setRestorePreview(null)
+    setRestoreSelectedIds(new Set())
+    setRestoreError(null)
+    setRestoreResult(null)
     setEditError(null)
     setDeleteError(null)
   }
@@ -589,8 +688,20 @@ function App() {
 
   const selectedCount = candidates.filter(item => item.checked).length
   const filteredSnapshots = filterSnapshots(snapshots, searchQuery)
-  const isModalBusy = pickingKind !== null || isSaving || editBusy || deleteBusy
+  const isModalBusy = pickingKind !== null || isSaving || editBusy || deleteBusy || restoreBusy
   const nameInvalidLive = nameTouched && !validateSnapshotName(snapshotName).ok
+
+  const previewItems = restorePreview?.items ?? []
+  const readyPreviewItems = previewItems.filter(item => item.status === 'ready')
+  const modifiedPreviewItems = previewItems.filter(item => item.status === 'modified')
+  const unavailablePreviewItems = previewItems.filter(item => item.status === 'unavailable')
+  const selectableRestoreCount = previewItems.filter(item => item.selectable).length
+  const allReadySelected =
+    readyPreviewItems.length > 0 &&
+    readyPreviewItems.every(item => restoreSelectedIds.has(item.resource.id))
+  const failedReasonById = new Map(
+    (restoreResult?.failedItems ?? []).map(item => [item.resourceId, item.reason])
+  )
 
   return (
     <div className="flex h-dvh flex-col">
@@ -657,7 +768,7 @@ function App() {
               role="status"
               className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-left text-xs text-emerald-900"
             >
-              <div className="flex items-center gap-2 min-w-0">
+              <div className="flex min-w-0 items-center gap-2">
                 <CheckCircle2 className="shrink-0 text-emerald-600" size={16} />
                 <span className="truncate font-medium">{bannerNotice}</span>
               </div>
@@ -1403,69 +1514,358 @@ function App() {
 
         {modal?.kind === 'restore' && (
           <>
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-4">
+            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-3.5">
               <div className="min-w-0 text-left">
                 <h2 id="panel-heading" className="truncate text-lg font-semibold">
-                  {modal.snapshot.name}
+                  恢复快照 · {restorePreview?.snapshot.name ?? modal.snapshot.name}
                 </h2>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  保存于 {formatSnapshotTime(modal.snapshot.createdAt)} · 共{' '}
-                  {modal.snapshot.resources.length} 项资料（只读预览，不会启动外部程序）
+                  保存于{' '}
+                  {formatSnapshotTime(
+                    restorePreview?.snapshot.createdAt ?? modal.snapshot.createdAt
+                  )}{' '}
+                  · 预览阶段仅只读检查元数据，不会自动启动外部程序或发起网络请求
                 </p>
               </div>
               <button
                 type="button"
                 className="icon shrink-0"
                 aria-label="关闭面板"
+                disabled={restoreBusy}
                 onClick={closeModal}
               >
                 <X />
               </button>
             </div>
 
-            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-6 py-4 text-left">
-              <section className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5">
-                <p className="text-xs font-semibold text-indigo-900">下一步</p>
-                <p className="mt-1 wrap-anywhere text-sm font-medium text-slate-800">
-                  {modal.snapshot.nextStep || '未填写下一步备注'}
+            <div
+              ref={restoreBodyRef}
+              className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-6 py-4 text-left"
+            >
+              <section
+                aria-label="下一步提示"
+                className="rounded-xl border border-indigo-200 bg-indigo-50/70 p-3.5"
+              >
+                <p className="text-xs font-semibold text-indigo-900">上次记录的下一步</p>
+                <p className="mt-1 wrap-anywhere text-[15px] font-semibold leading-6 text-slate-900">
+                  {(restorePreview?.snapshot.nextStep ?? modal.snapshot.nextStep) ||
+                    '未填写下一步备注'}
                 </p>
               </section>
 
-              {GROUPS.map(group => {
-                const items = modal.snapshot.resources.filter(item => item.kind === group.kind)
-                if (items.length === 0) return null
-                return (
-                  <section
-                    key={group.kind}
-                    className="rounded-xl border border-slate-200"
-                  >
-                    <div className="flex items-center gap-2 border-b border-slate-100 bg-slate-50/70 px-3.5 py-2 text-xs font-semibold text-slate-700">
-                      {group.kind === 'web' && <Globe className="text-indigo-500" size={15} />}
-                      {group.kind === 'folder' && <Folder className="text-indigo-500" size={15} />}
-                      {group.kind === 'file' && <FileText className="text-indigo-500" size={15} />}
+              {restoreError && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs leading-5 text-red-800"
+                >
+                  <AlertCircle className="mt-0.5 shrink-0 text-red-600" size={15} />
+                  <span className="wrap-anywhere select-text">{restoreError}</span>
+                </div>
+              )}
+
+              {restoreResult && (
+                <section
+                  role="status"
+                  aria-label="恢复执行结果"
+                  className={`space-y-2.5 rounded-xl border p-3.5 text-xs leading-5 ${
+                    restoreResult.failedCount > 0
+                      ? 'border-amber-200 bg-amber-50/80 text-amber-950'
+                      : 'border-emerald-200 bg-emerald-50/80 text-emerald-950'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 font-semibold">
+                      {restoreResult.failedCount > 0 ? (
+                        <AlertTriangle className="shrink-0 text-amber-600" size={16} />
+                      ) : (
+                        <CheckCircle2 className="shrink-0 text-emerald-600" size={16} />
+                      )}
                       <span>
-                        {group.title}（{items.length}）
+                        已请求打开 {restoreResult.openedCount} 项 · 跳过{' '}
+                        {restoreResult.skippedCount} 项 · 失败 {restoreResult.failedCount} 项
                       </span>
                     </div>
-                    <ul className="divide-y divide-slate-100">
-                      {items.map(item => (
-                        <li key={item.id} className="px-3.5 py-2.5 wrap-anywhere">
-                          <p className="text-sm font-medium text-slate-800">{item.label}</p>
-                          <p className="mt-0.5 select-text text-xs leading-5 text-slate-500">
-                            {item.kind === 'web' ? item.url : item.path}
+
+                    {restoreResult.failedItems.length > 0 && (
+                      <button
+                        type="button"
+                        className="secondary small"
+                        disabled={restoreBusy}
+                        onClick={() =>
+                          void executeRestoreBatch(
+                            restoreResult.failedItems.map(item => item.resourceId),
+                            true
+                          )
+                        }
+                      >
+                        {restoreBusy && retryingFailed ? (
+                          <>
+                            <Loader2 className="animate-spin" size={13} />重试中…
+                          </>
+                        ) : (
+                          <>
+                            <RefreshCw size={13} />
+                            只重试失败项（{restoreResult.failedItems.length}）
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+
+                  <p className="text-slate-600">
+                    网页仅报告向默认浏览器发送打开请求的结果；已打开项在重试失败项时不会重复打开。
+                  </p>
+
+                  {restoreResult.failedItems.length > 0 && (
+                    <ul
+                      aria-label="失败项列表"
+                      className="divide-y divide-amber-200/70 rounded-lg border border-amber-200 bg-white/90"
+                    >
+                      {restoreResult.failedItems.map(failed => (
+                        <li key={failed.resourceId} className="px-3 py-2 wrap-anywhere">
+                          <p className="font-medium text-slate-900">
+                            {failed.label}
+                            <span className="ml-2 text-red-700">失败原因：{failed.reason}</span>
+                          </p>
+                          <p className="select-text text-[11.5px] text-slate-500">
+                            {failed.target}
                           </p>
                         </li>
                       ))}
                     </ul>
-                  </section>
+                  )}
+                </section>
+              )}
+
+              {restoreLoading && !restorePreview ? (
+                <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-500">
+                  <Loader2 className="animate-spin text-indigo-500" size={18} />
+                  <span>正在检查资料状态…</span>
+                </div>
+              ) : (
+                restorePreview && (
+                  <>
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2.5 text-xs">
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-700">
+                        <span>正常可用 {readyPreviewItems.length}</span>
+                        <span
+                          className={
+                            modifiedPreviewItems.length > 0
+                              ? 'font-medium text-amber-700'
+                              : 'text-slate-500'
+                          }
+                        >
+                          可能已修改 {modifiedPreviewItems.length}
+                        </span>
+                        <span
+                          className={
+                            unavailablePreviewItems.length > 0
+                              ? 'font-medium text-red-700'
+                              : 'text-slate-500'
+                          }
+                        >
+                          无法访问 {unavailablePreviewItems.length}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1">
+                        <button
+                          type="button"
+                          className="ghost"
+                          disabled={restoreBusy || restoreLoading}
+                          onClick={handleRecheckRestore}
+                        >
+                          <RefreshCw
+                            className={restoreLoading ? 'animate-spin' : ''}
+                            size={13}
+                          />
+                          重新检查
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost"
+                          disabled={
+                            restoreBusy || readyPreviewItems.length === 0 || allReadySelected
+                          }
+                          onClick={() =>
+                            setRestoreSelectedIds(current =>
+                              selectReadyRestoreItems(previewItems, current)
+                            )
+                          }
+                        >
+                          全选可用项
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost"
+                          disabled={restoreBusy || restoreSelectedIds.size === 0}
+                          onClick={() => setRestoreSelectedIds(new Set())}
+                        >
+                          清空选择
+                        </button>
+                      </div>
+                    </div>
+
+                    {modifiedPreviewItems.length > 0 && (
+                      <p className="text-xs text-amber-800">
+                        检测到 {modifiedPreviewItems.length}{' '}
+                        份文件可能已修改，默认不勾选；如需打开磁盘上的当前版本，请单独勾选对应条目确认。
+                      </p>
+                    )}
+
+                    {GROUPS.map(group => {
+                      const groupItems = previewItems.filter(
+                        item => item.resource.kind === group.kind
+                      )
+                      if (groupItems.length === 0) return null
+                      const checkedInGroup = groupItems.filter(item =>
+                        restoreSelectedIds.has(item.resource.id)
+                      ).length
+                      return (
+                        <section
+                          key={group.kind}
+                          aria-label={`恢复${group.title}分组`}
+                          className="rounded-xl border border-slate-200"
+                        >
+                          <div className="flex items-center justify-between border-b border-slate-100 bg-slate-50/70 px-3.5 py-2 text-xs font-semibold text-slate-700">
+                            <div className="flex items-center gap-2">
+                              {group.kind === 'web' && (
+                                <Globe className="text-indigo-500" size={15} />
+                              )}
+                              {group.kind === 'folder' && (
+                                <Folder className="text-indigo-500" size={15} />
+                              )}
+                              {group.kind === 'file' && (
+                                <FileText className="text-indigo-500" size={15} />
+                              )}
+                              <span>
+                                {group.title}（已选 {checkedInGroup} / {groupItems.length}）
+                              </span>
+                            </div>
+                          </div>
+
+                          <ul className="divide-y divide-slate-100">
+                            {groupItems.map(item => {
+                              const id = item.resource.id
+                              const checked = restoreSelectedIds.has(id)
+                              const target =
+                                item.resource.kind === 'web'
+                                  ? item.resource.url
+                                  : item.resource.path
+                              const runtimeFailure = failedReasonById.get(id)
+
+                              return (
+                                <li
+                                  key={id}
+                                  className={`flex items-start gap-3 px-3.5 py-2.5 ${
+                                    !item.selectable
+                                      ? 'bg-slate-50/90 opacity-75'
+                                      : checked
+                                        ? 'bg-white'
+                                        : 'bg-slate-50/40'
+                                  }`}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    className="mt-1 shrink-0"
+                                    aria-label={`选择恢复 ${item.resource.label}`}
+                                    checked={checked}
+                                    disabled={!item.selectable || restoreBusy}
+                                    onChange={event =>
+                                      toggleRestoreItem(id, event.target.checked)
+                                    }
+                                  />
+                                  <div className="min-w-0 flex-1 wrap-anywhere">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="text-sm font-medium text-slate-800">
+                                        {item.resource.label}
+                                      </span>
+                                      <span
+                                        className={`rounded px-1.5 py-0.5 text-[11px] font-medium ${
+                                          item.status === 'ready'
+                                            ? 'bg-emerald-50 text-emerald-700'
+                                            : item.status === 'modified'
+                                              ? 'bg-amber-100 text-amber-800'
+                                              : 'bg-red-100 text-red-700'
+                                        }`}
+                                      >
+                                        {item.statusText}
+                                      </span>
+                                      {item.status === 'modified' && checked && (
+                                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] text-indigo-700">
+                                          已确认打开当前版本
+                                        </span>
+                                      )}
+                                    </div>
+                                    <p className="mt-0.5 select-text text-xs leading-5 text-slate-500">
+                                      {target}
+                                    </p>
+                                    {item.reason && (
+                                      <p
+                                        className={`mt-0.5 text-xs ${
+                                          item.status === 'unavailable'
+                                            ? 'text-red-700'
+                                            : 'text-amber-700'
+                                        }`}
+                                      >
+                                        {item.reason}
+                                      </p>
+                                    )}
+                                    {runtimeFailure && (
+                                      <p className="mt-0.5 text-xs font-medium text-red-700">
+                                        上次执行失败：{runtimeFailure}
+                                      </p>
+                                    )}
+                                  </div>
+                                </li>
+                              )
+                            })}
+                          </ul>
+                        </section>
+                      )
+                    })}
+                  </>
                 )
-              })}
+              )}
             </div>
 
-            <div className="flex shrink-0 justify-end border-t border-slate-100 px-6 py-3.5">
-              <button type="button" className="secondary" onClick={closeModal}>
-                关闭
-              </button>
+            <div className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-100 px-6 py-3.5">
+              <span className="text-xs text-slate-500">
+                {selectableRestoreCount === 0 && !restoreLoading
+                  ? '当前快照没有可打开的可用资源'
+                  : restoreSelectedIds.size === 0
+                    ? '请勾选需要打开的资源'
+                    : `已选 ${restoreSelectedIds.size} 项（原快照共 ${previewItems.length} 项）`}
+              </span>
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={restoreBusy}
+                  onClick={closeModal}
+                >
+                  关闭
+                </button>
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={
+                    restoreLoading ||
+                    restoreBusy ||
+                    selectableRestoreCount === 0 ||
+                    restoreSelectedIds.size === 0
+                  }
+                  onClick={() => void executeRestoreBatch([...restoreSelectedIds], false)}
+                >
+                  {restoreBusy && !retryingFailed ? (
+                    <>
+                      <Loader2 className="animate-spin" />正在恢复…
+                    </>
+                  ) : (
+                    `恢复所选（${restoreSelectedIds.size}）`
+                  )}
+                </button>
+              </div>
             </div>
           </>
         )}

@@ -9,6 +9,7 @@ async function checkPanel() {
   await win.loadFile(join(__dirname, '../out/renderer/index.html'))
   await win.webContents.executeJavaScript(`(${exercisePanel})()`)
   await win.webContents.executeJavaScript(`(${exerciseSnapshotManagement})()`)
+  await win.webContents.executeJavaScript(`(${exerciseRestorePanel})()`)
 }
 
 async function exercisePanel() {
@@ -218,8 +219,176 @@ async function exerciseSnapshotManagement() {
   }
 }
 
+async function exerciseRestorePanel() {
+  const flush = () =>
+    new Promise(resolve =>
+      setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 10)
+    )
+  const click = async el => {
+    if (!el) throw Error('恢复面板测试中未找到目标元素')
+    el.click()
+    await flush()
+  }
+  const findDialogBtn = text =>
+    [...document.querySelectorAll('dialog button')].find(btn => btn.textContent.includes(text))
+
+  const restoreCalls = []
+  let failCsvOnce = true
+
+  const snapshot = {
+    id: 'snap-restore-1',
+    name: '网络实验报告（已改名）',
+    nextStep: '已核对为 80 ms',
+    createdAt: '2026-12-13T14:30:00.000Z',
+    updatedAt: '2026-12-13T14:35:00.000Z',
+    resources: [
+      { id: 'r-web', kind: 'web', label: '示例文档', url: 'https://example.com/' },
+      { id: 'r-dir', kind: 'folder', label: '实验目录', path: '/tmp/lab' },
+      { id: 'r-mod', kind: 'file', label: 'latency.csv', path: '/tmp/lab/latency.csv', size: 40, mtimeMs: 100 },
+      { id: 'r-miss', kind: 'file', label: '补充说明.txt', path: '/tmp/lab/补充说明.txt', size: 20, mtimeMs: 100 }
+    ]
+  }
+
+  const prevApi = window.contextOS
+  window.contextOS = {
+    ...prevApi,
+    async previewRestore() {
+      return {
+        snapshot,
+        items: [
+          {
+            resource: snapshot.resources[0],
+            status: 'ready',
+            statusText: '合法网页',
+            selectable: true,
+            defaultChecked: true
+          },
+          {
+            resource: snapshot.resources[1],
+            status: 'ready',
+            statusText: '可用文件夹',
+            selectable: true,
+            defaultChecked: true
+          },
+          {
+            resource: snapshot.resources[2],
+            status: 'modified',
+            statusText: '可能已修改',
+            reason: '文件大小与保存时不同，勾选后将打开当前版本',
+            selectable: true,
+            defaultChecked: false
+          },
+          {
+            resource: snapshot.resources[3],
+            status: 'unavailable',
+            statusText: '无法访问',
+            reason: '文件不存在或已被移走',
+            selectable: false,
+            defaultChecked: false
+          }
+        ]
+      }
+    },
+    async restoreSelected(_id, resourceIds) {
+      restoreCalls.push([...resourceIds])
+      await new Promise(resolve => setTimeout(resolve, 25))
+      if (failCsvOnce && resourceIds.includes('r-mod')) {
+        failCsvOnce = false
+        return {
+          snapshotId: snapshot.id,
+          openedCount: resourceIds.length - 1,
+          skippedCount: 4 - resourceIds.length,
+          failedCount: 1,
+          openedIds: resourceIds.filter(id => id !== 'r-mod'),
+          failedItems: [
+            {
+              resourceId: 'r-mod',
+              kind: 'file',
+              label: 'latency.csv',
+              target: '/tmp/lab/latency.csv',
+              reason: '文件在预览后被移走'
+            }
+          ]
+        }
+      }
+      return {
+        snapshotId: snapshot.id,
+        openedCount: resourceIds.length,
+        skippedCount: 4 - resourceIds.length,
+        failedCount: 0,
+        openedIds: [...resourceIds],
+        failedItems: []
+      }
+    }
+  }
+
+  // 点击首页卡片上的“恢复”按钮
+  const cardRestoreBtn = [...document.querySelectorAll('[aria-label="快照列表"] button')].find(
+    btn => btn.textContent.includes('恢复')
+  )
+  await click(cardRestoreBtn)
+
+  const dialog = document.querySelector('dialog')
+  if (!dialog.textContent.includes('已核对为 80 ms')) {
+    throw Error('恢复面板顶部未突出展示下一步')
+  }
+
+  const webBox = document.querySelector('[aria-label="选择恢复 示例文档"]')
+  const modBox = document.querySelector('[aria-label="选择恢复 latency.csv"]')
+  const missBox = document.querySelector('[aria-label="选择恢复 补充说明.txt"]')
+
+  if (!webBox.checked || modBox.checked || !missBox.disabled) {
+    throw Error('恢复预览默认勾选或禁用状态不符合约定')
+  }
+
+  // 清空选择后主按钮应禁用；点击“全选可用项”应只选上 ready 项而不自动勾选 modified 项
+  await click(findDialogBtn('清空选择'))
+  if (!findDialogBtn('恢复所选（0）')?.disabled) {
+    throw Error('无可选项选中时恢复主按钮应禁用')
+  }
+
+  await click(findDialogBtn('全选可用项'))
+  if (!webBox.checked || modBox.checked) {
+    throw Error('全选可用项不应绕过确认自动勾选可能已修改的文件')
+  }
+
+  // 单独勾选确认 modified 文件
+  await click(modBox)
+  if (!dialog.textContent.includes('已确认打开当前版本')) {
+    throw Error('勾选已修改文件后未显示确认提示')
+  }
+
+  // 双击“恢复所选（3）”，验证仅发起一次执行且正确展示部分失败结果
+  const execBtn = findDialogBtn('恢复所选（3）')
+  execBtn.click()
+  execBtn.click()
+  await new Promise(resolve => setTimeout(resolve, 60))
+  await flush()
+
+  if (restoreCalls.length !== 1) {
+    throw Error('恢复按钮双击防重未生效')
+  }
+  if (!dialog.textContent.includes('已请求打开 2 项 · 跳过 1 项 · 失败 1 项')) {
+    throw Error('恢复结果统计不正确')
+  }
+
+  // 点击“只重试失败项（1）”，验证仅发送失败项 ID，不重复打开已成功项
+  await click(findDialogBtn('只重试失败项（1）'))
+  await new Promise(resolve => setTimeout(resolve, 50))
+  await flush()
+
+  if (restoreCalls.length !== 2 || restoreCalls[1].join(',') !== 'r-mod') {
+    throw Error('重试失败项传递的资源列表不正确')
+  }
+  if (!dialog.textContent.includes('失败 0 项')) {
+    throw Error('重试失败项成功后结果未更新')
+  }
+
+  await click(document.querySelector('[aria-label="关闭面板"]'))
+}
+
 app.whenReady().then(checkPanel).then(() => {
-  console.log('通过：单来源采集、旧版标记、保存校验、失败保留草稿、搜索、编辑与删除交互')
+  console.log('通过：单来源采集、保存校验、搜索编辑删除及恢复面板状态与重试交互')
   app.exit(0)
 }).catch(error => {
   console.error(error)

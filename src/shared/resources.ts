@@ -1,4 +1,10 @@
-import type { CandidateResource, CandidateWeb, Resource, Snapshot } from './api'
+import type {
+  CandidateResource,
+  CandidateWeb,
+  Resource,
+  RestorePreviewItem,
+  Snapshot
+} from './api'
 
 export type CandidateOrigin = 'chrome' | 'finder' | 'manual'
 
@@ -207,4 +213,63 @@ export function removeCandidate(
   key: string
 ): SelectableCandidate[] {
   return list.filter(item => item.key !== key)
+}
+
+export function initialRestoreSelection(items: readonly RestorePreviewItem[]): Set<string> {
+  const selected = new Set<string>()
+  for (const item of items) {
+    if (item.selectable && item.defaultChecked) {
+      selected.add(item.resource.id)
+    }
+  }
+  return selected
+}
+
+export function selectReadyRestoreItems(
+  items: readonly RestorePreviewItem[],
+  currentSelected?: ReadonlySet<string>
+): Set<string> {
+  const selected = new Set<string>()
+  for (const item of items) {
+    if (!item.selectable) continue
+    if (item.status === 'ready') {
+      selected.add(item.resource.id)
+    } else if (item.status === 'modified' && currentSelected?.has(item.resource.id)) {
+      // 已修改项仅保留用户此前已单独勾选确认的状态，不会被批量全选自动勾上
+      selected.add(item.resource.id)
+    }
+  }
+  return selected
+}
+
+export function reconcileRestoreSelection(
+  prevItems: readonly RestorePreviewItem[],
+  prevSelected: ReadonlySet<string>,
+  nextItems: readonly RestorePreviewItem[]
+): Set<string> {
+  const prevById = new Map(prevItems.map(item => [item.resource.id, item]))
+  const nextSelected = new Set<string>()
+
+  for (const item of nextItems) {
+    if (!item.selectable) continue
+    const id = item.resource.id
+    const prev = prevById.get(id)
+    if (!prev) {
+      if (item.defaultChecked) nextSelected.add(id)
+      continue
+    }
+    if (prev.status === 'unavailable') {
+      if (item.status === 'ready') nextSelected.add(id)
+      continue
+    }
+    if (prev.status === 'ready' && item.status === 'modified') {
+      // 重新检查时发现文件刚发生变化，需取消默认勾选由用户单独确认
+      continue
+    }
+    if (prevSelected.has(id)) {
+      nextSelected.add(id)
+    }
+  }
+
+  return nextSelected
 }

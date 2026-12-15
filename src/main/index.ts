@@ -1,4 +1,12 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, type IpcMainInvokeEvent } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  dialog,
+  ipcMain,
+  Menu,
+  shell,
+  type IpcMainInvokeEvent
+} from 'electron'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
@@ -8,12 +16,15 @@ import {
   extensions,
   listSnapshotsChannel,
   pickChannel,
+  previewRestoreChannel,
+  restoreSelectedChannel,
   saveSnapshotChannel,
   updateNoteChannel,
   type CaptureSource
 } from '../shared/api'
 import { captureSource, captureSources } from './capture'
 import { pickResources } from './picker'
+import { createRestoreService } from './restore'
 import { selfCheck } from './self-check'
 import { createSnapshotStore } from './storage'
 
@@ -68,6 +79,10 @@ function createWindow() {
 
 function start() {
   const store = createSnapshotStore(app.getPath('userData'))
+  const restorer = createRestoreService(store, {
+    openExternal: url => shell.openExternal(url),
+    openPath: targetPath => shell.openPath(targetPath)
+  })
 
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
@@ -146,6 +161,16 @@ function start() {
   ipcMain.handle(deleteSnapshotChannel, (event, id: unknown) => {
     assertTrustedSender(event)
     return store.deleteSnapshot(id)
+  })
+
+  ipcMain.handle(previewRestoreChannel, (event, id: unknown) => {
+    assertTrustedSender(event)
+    return restorer.previewRestore(id)
+  })
+
+  ipcMain.handle(restoreSelectedChannel, (event, id: unknown, resourceIds: unknown) => {
+    assertTrustedSender(event)
+    return restorer.restoreSelected(id, resourceIds)
   })
 
   createWindow()

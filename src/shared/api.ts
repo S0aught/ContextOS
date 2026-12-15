@@ -7,6 +7,8 @@ export const listSnapshotsChannel = 'snapshots:list'
 export const saveSnapshotChannel = 'snapshots:save'
 export const updateNoteChannel = 'snapshots:update-note'
 export const deleteSnapshotChannel = 'snapshots:delete'
+export const previewRestoreChannel = 'restore:preview'
+export const restoreSelectedChannel = 'restore:selected'
 
 export interface CandidateWeb {
   kind: 'web'
@@ -91,6 +93,39 @@ export interface CaptureSourcesResult {
   finder: SourceCaptureResult<CandidateFolder>
 }
 
+export type RestoreItemStatus = 'ready' | 'modified' | 'unavailable'
+
+export interface RestorePreviewItem {
+  resource: Resource
+  status: RestoreItemStatus
+  statusText: string
+  reason?: string
+  selectable: boolean
+  defaultChecked: boolean
+}
+
+export interface RestorePreview {
+  snapshot: Snapshot
+  items: RestorePreviewItem[]
+}
+
+export interface RestoreFailedItem {
+  resourceId: string
+  kind: Resource['kind']
+  label: string
+  target: string
+  reason: string
+}
+
+export interface RestoreExecutionResult {
+  snapshotId: string
+  openedCount: number
+  skippedCount: number
+  failedCount: number
+  openedIds: string[]
+  failedItems: RestoreFailedItem[]
+}
+
 export interface ContextAPI {
   captureSources(): Promise<CaptureSourcesResult>
   captureSource(source: 'chrome'): Promise<SourceCaptureResult<CandidateWeb>>
@@ -103,4 +138,6 @@ export interface ContextAPI {
   saveSnapshot(input: SaveSnapshotInput): Promise<Snapshot>
   updateNote(id: string, name: string, nextStep: string): Promise<Snapshot>
   deleteSnapshot(id: string): Promise<void>
+  previewRestore(id: string): Promise<RestorePreview>
+  restoreSelected(id: string, resourceIds: string[]): Promise<RestoreExecutionResult>
 }
