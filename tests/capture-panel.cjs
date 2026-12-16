@@ -1,5 +1,97 @@
+if (process.type === 'renderer') {
+  const listeners = new Set()
+  const state = {
+    snapshots: [],
+    restoreCalls: 0,
+    previewedIds: []
+  }
+
+  window.__shortcutTestHarness = {
+    state,
+    emit(action) {
+      for (const fn of listeners) fn(action)
+    }
+  }
+
+  window.contextOS = {
+    async captureSource(source) {
+      if (source === 'chrome') {
+        return {
+          source: 'chrome',
+          status: 'ok',
+          items: [
+            { kind: 'web', label: '参考网页 A', url: 'https://example.com/' },
+            { kind: 'web', label: '参考网页 B', url: 'https://example.org/' }
+          ]
+        }
+      }
+      return { source: 'finder', status: 'empty', items: [] }
+    },
+    async listSnapshots() {
+      return [...state.snapshots]
+    },
+    async getShortcutState() {
+      return {
+        bindings: [
+          {
+            action: 'save',
+            accelerator: 'CommandOrControl+Shift+S',
+            display: '⌘⇧S',
+            label: '打开保存面板',
+            registered: false,
+            error: '⌘⇧S（打开保存面板）未能注册，可能已被其他应用占用，可直接使用窗口内按钮。'
+          },
+          {
+            action: 'restore-latest',
+            accelerator: 'CommandOrControl+Shift+R',
+            display: '⌘⇧R',
+            label: '恢复最近快照预览',
+            registered: true
+          }
+        ],
+        pendingAction: null
+      }
+    },
+    onShortcutAction(fn) {
+      listeners.add(fn)
+      return () => listeners.delete(fn)
+    },
+    async previewRestore(id) {
+      state.previewedIds.push(id)
+      const found = state.snapshots.find(item => item.id === id)
+      if (!found) throw new Error('未找到快照')
+      return {
+        snapshot: found,
+        items: found.resources.map(resource => ({
+          resource,
+          status: 'ready',
+          statusText: resource.kind === 'web' ? '合法网页' : '未发现变化',
+          selectable: true,
+          defaultChecked: true
+        }))
+      }
+    },
+    async restoreSelected() {
+      state.restoreCalls += 1
+      return {
+        snapshotId: 'any',
+        openedCount: 0,
+        skippedCount: 0,
+        failedCount: 0,
+        openedIds: [],
+        failedItems: []
+      }
+    }
+  }
+  return
+}
+
 const { app, BrowserWindow } = require('electron')
 const { join } = require('node:path')
+
+app.on('window-all-closed', () => {
+  // Prevent default quit when switching test windows
+})
 
 async function checkPanel() {
   const win = new BrowserWindow({
@@ -10,6 +102,25 @@ async function checkPanel() {
   await win.webContents.executeJavaScript(`(${exercisePanel})()`)
   await win.webContents.executeJavaScript(`(${exerciseSnapshotManagement})()`)
   await win.webContents.executeJavaScript(`(${exerciseRestorePanel})()`)
+  win.destroy()
+
+  const shortcutWin = new BrowserWindow({
+    width: 800,
+    height: 560,
+    useContentSize: true,
+    show: false,
+    webPreferences: {
+      partition: 'shortcut-layout-test',
+      preload: __filename,
+      contextIsolation: false,
+      nodeIntegration: false,
+      sandbox: false,
+      backgroundThrottling: false
+    }
+  })
+  await shortcutWin.loadFile(join(__dirname, '../out/renderer/index.html'))
+  await shortcutWin.webContents.executeJavaScript(`(${exerciseShortcutsAndMinSize})()`)
+  shortcutWin.destroy()
 }
 
 async function exercisePanel() {
@@ -420,8 +531,152 @@ async function exerciseRestorePanel() {
   await click(document.querySelector('[aria-label="关闭面板"]'))
 }
 
+async function exerciseShortcutsAndMinSize() {
+  const flush = () =>
+    new Promise(resolve =>
+      setTimeout(() => requestAnimationFrame(() => requestAnimationFrame(resolve)), 15)
+    )
+  await flush()
+
+  const harness = window.__shortcutTestHarness
+  const dialog = document.querySelector('dialog')
+
+  // 1. 验证快捷键冲突提示横幅与底栏状态文字，且界面按钮仍可正常打开面板
+  const conflictBanner = document.querySelector('[aria-label="快捷键冲突提示"]')
+  if (!conflictBanner || !conflictBanner.textContent.includes('⌘⇧S')) {
+    throw Error('未展示快捷键冲突降级提示')
+  }
+  if (!document.querySelector('footer')?.textContent.includes('未启用，请用按钮')) {
+    throw Error('底栏未以文字明确标注冲突快捷键状态')
+  }
+
+  // 2. 无快照时触发 restore-latest 快捷键：保持空首页，不弹出恢复面板、不执行恢复
+  harness.emit('restore-latest')
+  await flush()
+  if (dialog.open || !document.body.textContent.includes('还没有快照')) {
+    throw Error('无快照时触发恢复快捷键应停留在空首页')
+  }
+
+  // 3. 触发 save 快捷键呼出保存面板，修改草稿后重复触发 save 和 restore-latest 均不得覆盖草稿
+  localStorage.setItem('contextos.autoCaptureBoth', '1')
+  harness.emit('save')
+  await flush()
+  if (!dialog.open) throw Error('保存快捷键未能打开保存面板')
+
+  const nameInput = document.querySelector('[aria-label="快照名称"]')
+  const nextInput = document.querySelector('[aria-label="下一步备注"]')
+  const setInput = async (input, value) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set
+    setter.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+  }
+
+  await setInput(nameInput, '后台唤起草稿保护测试')
+  await setInput(nextInput, '不应被重复快捷键清空')
+  const firstCandidateBox = document.querySelector('[aria-label="选择 参考网页 A"]')
+  firstCandidateBox.click()
+  await flush()
+
+  // 重复触发 ⌘⇧S：仅聚焦，不重置草稿或勾选
+  harness.emit('save')
+  await flush()
+  if (
+    nameInput.value !== '后台唤起草稿保护测试' ||
+    nextInput.value !== '不应被重复快捷键清空' ||
+    firstCandidateBox.checked
+  ) {
+    throw Error('重复触发保存快捷键覆盖了现有草稿')
+  }
+
+  // 保存草稿未完成时误触 ⌘⇧R：保护草稿并给出提示
+  harness.emit('restore-latest')
+  await flush()
+  if (
+    nameInput.value !== '后台唤起草稿保护测试' ||
+    !dialog.textContent.includes('未自动切换到恢复预览以免丢失草稿')
+  ) {
+    throw Error('保存面板有草稿时触发恢复快捷键未保护草稿')
+  }
+
+  // 关闭保存草稿
+  document.querySelector('[aria-label="关闭面板"]').click()
+  await flush()
+
+  // 4. 注入两份快照（含超长标题、长路径与多项资料），触发 ⌘⇧R 打开最近一份快照的只读预览
+  const longTitle = '超长标题稳定性检查_'.repeat(12) + '最新快照'
+  const longPath =
+    '/Users/demo/课程实验与报告归档目录/' + '子目录层级含有较长中文与空格名称/'.repeat(6) + 'latency.csv'
+  const manyResources = Array.from({ length: 12 }, (_, idx) => ({
+    id: `res-long-${idx}`,
+    kind: idx === 0 ? 'web' : 'file',
+    label: idx === 0 ? '公开实验参考页' : `实验数据记录_${idx}_${'长文件名片段'.repeat(4)}.csv`,
+    ...(idx === 0
+      ? { url: 'https://example.com/experiment/reference?section=' + 'long_query_param_'.repeat(5) }
+      : { path: `${longPath}_${idx}.csv`, size: 128, mtimeMs: 1000 })
+  }))
+
+  harness.state.snapshots = [
+    {
+      id: 'snap-old',
+      name: '较早的快照',
+      nextStep: '旧备注',
+      createdAt: '2026-12-14T10:00:00.000Z',
+      updatedAt: '2026-12-14T10:00:00.000Z',
+      resources: [{ id: 'r-old', kind: 'web', label: 'Old', url: 'https://example.org/' }]
+    },
+    {
+      id: 'snap-latest',
+      name: longTitle,
+      nextStep: '在 800x560 最小窗口下检查长标题、长路径滚动与底部按钮可达性',
+      createdAt: '2026-12-15T12:00:00.000Z',
+      updatedAt: '2026-12-15T12:00:00.000Z',
+      resources: manyResources
+    }
+  ]
+
+  harness.emit('restore-latest')
+  await flush()
+  await flush()
+
+  if (!dialog.open || harness.state.previewedIds.join(',') !== 'snap-latest') {
+    throw Error('恢复快捷键未打开最近一份快照的恢复预览')
+  }
+  if (harness.state.restoreCalls !== 0) {
+    throw Error('恢复快捷键绝不能直接执行批量打开')
+  }
+
+  // 重复按 ⌘⇧R 不重置用户在恢复预览中的勾选修改
+  const firstRestoreBox = document.querySelector('[aria-label="选择恢复 公开实验参考页"]')
+  firstRestoreBox.click()
+  await flush()
+  harness.emit('restore-latest')
+  await flush()
+  if (firstRestoreBox.checked || harness.state.previewedIds.length !== 1) {
+    throw Error('已处于最近快照恢复预览时重复按快捷键不应重置勾选状态')
+  }
+
+  // 5. 验证 800 × 560 最小窗口下无横向溢出、内容区可纵向滚动、底部主操作按钮完整可见
+  if (document.documentElement.scrollWidth > window.innerWidth + 1) {
+    throw Error(`最小尺寸下出现横向溢出: ${document.documentElement.scrollWidth} > ${window.innerWidth}`)
+  }
+  const restoreBtn = [...dialog.querySelectorAll('button')].find(btn =>
+    btn.textContent.includes('恢复所选')
+  )
+  const closeBtn = dialog.querySelector('[aria-label="关闭面板"]')
+  const btnRect = restoreBtn.getBoundingClientRect()
+  const closeRect = closeBtn.getBoundingClientRect()
+  if (
+    btnRect.bottom > window.innerHeight ||
+    btnRect.top < 0 ||
+    closeRect.right > window.innerWidth
+  ) {
+    throw Error('800x560 最小窗口下长标题挤出关闭按钮或底部恢复按钮不可见')
+  }
+}
+
 app.whenReady().then(checkPanel).then(() => {
-  console.log('通过：单来源采集、保存校验、搜索编辑删除及恢复面板状态与重试交互')
+  console.log('通过：单来源采集、保存校验、搜索编辑删除、恢复确认重试、快捷键冲突降级与 800x560 布局检查')
   app.exit(0)
 }).catch(error => {
   console.error(error)

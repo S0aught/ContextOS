@@ -9,6 +9,8 @@ export const updateNoteChannel = 'snapshots:update-note'
 export const deleteSnapshotChannel = 'snapshots:delete'
 export const previewRestoreChannel = 'restore:preview'
 export const restoreSelectedChannel = 'restore:selected'
+export const shortcutStateChannel = 'shortcuts:state'
+export const shortcutTriggerChannel = 'shortcuts:trigger'
 
 export interface CandidateWeb {
   kind: 'web'
@@ -128,6 +130,22 @@ export interface RestoreExecutionResult {
   failedItems: RestoreFailedItem[]
 }
 
+export type ShortcutAction = 'save' | 'restore-latest'
+
+export interface ShortcutBindingStatus {
+  action: ShortcutAction
+  accelerator: string
+  display: string
+  label: string
+  registered: boolean
+  error?: string
+}
+
+export interface ShortcutState {
+  bindings: ShortcutBindingStatus[]
+  pendingAction: ShortcutAction | null
+}
+
 export interface ContextAPI {
   captureSources(): Promise<CaptureSourcesResult>
   captureSource(source: 'chrome'): Promise<SourceCaptureResult<CandidateWeb>>
@@ -146,4 +164,6 @@ export interface ContextAPI {
     resourceIds: string[],
     confirmedVersions?: Record<string, string>
   ): Promise<RestoreExecutionResult>
+  getShortcutState(): Promise<ShortcutState>
+  onShortcutAction(listener: (action: ShortcutAction) => void): () => void
 }

@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   dialog,
+  globalShortcut,
   ipcMain,
   Menu,
   shell,
@@ -19,13 +20,18 @@ import {
   previewRestoreChannel,
   restoreSelectedChannel,
   saveSnapshotChannel,
+  shortcutStateChannel,
+  shortcutTriggerChannel,
   updateNoteChannel,
-  type CaptureSource
+  type CaptureSource,
+  type ShortcutAction,
+  type ShortcutState
 } from '../shared/api'
 import { captureSource, captureSources } from './capture'
 import { pickResources } from './picker'
 import { createRestoreService } from './restore'
 import { selfCheck } from './self-check'
+import { createShortcutManager } from './shortcuts'
 import { createSnapshotStore } from './storage'
 
 const devURL = !app.isPackaged && process.env.ELECTRON_RENDERER_URL
@@ -35,6 +41,8 @@ const scriptsDir = app.isPackaged
   : join(__dirname, '../../resources/scripts')
 
 let mainWindow: BrowserWindow | null = null
+let rendererReady = false
+let pendingShortcutAction: ShortcutAction | null = null
 
 function assertTrustedSender(event: IpcMainInvokeEvent): BrowserWindow {
   const win = mainWindow
@@ -49,7 +57,23 @@ function assertTrustedSender(event: IpcMainInvokeEvent): BrowserWindow {
   return win
 }
 
-function createWindow() {
+function bringWindowToFront(win: BrowserWindow) {
+  if (win.isDestroyed()) return
+  if (process.platform === 'darwin') {
+    app.show()
+  }
+  if (win.isMinimized()) {
+    win.restore()
+  }
+  if (!win.isVisible()) {
+    win.show()
+  }
+  app.focus({ steal: true })
+  win.focus()
+}
+
+function createWindow(stealFocusOnShow = false) {
+  rendererReady = false
   const win = new BrowserWindow({
     title: 'ContextOS',
     width: 1050,
@@ -70,11 +94,33 @@ function createWindow() {
   mainWindow = win
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', event => event.preventDefault())
-  win.once('ready-to-show', () => win.show())
+  win.once('ready-to-show', () => {
+    if (stealFocusOnShow) {
+      bringWindowToFront(win)
+    } else {
+      win.show()
+    }
+  })
   win.on('closed', () => {
     mainWindow = null
+    rendererReady = false
   })
   void win.loadURL(home)
+}
+
+function dispatchShortcutAction(action: ShortcutAction) {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    pendingShortcutAction = action
+    createWindow(true)
+    return
+  }
+
+  bringWindowToFront(mainWindow)
+  if (rendererReady) {
+    mainWindow.webContents.send(shortcutTriggerChannel, action)
+  } else {
+    pendingShortcutAction = action
+  }
 }
 
 function start() {
@@ -83,10 +129,26 @@ function start() {
     openExternal: url => shell.openExternal(url),
     openPath: targetPath => shell.openPath(targetPath)
   })
+  const shortcuts = createShortcutManager(globalShortcut, action => {
+    dispatchShortcutAction(action)
+  })
+  shortcuts.registerAll()
 
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
-      { label: 'ContextOS', submenu: [{ label: '退出 ContextOS', role: 'quit' }] },
+      {
+        label: 'ContextOS',
+        submenu: [
+          { label: '保存快照…', click: () => dispatchShortcutAction('save') },
+          { label: '恢复最近快照…', click: () => dispatchShortcutAction('restore-latest') },
+          { type: 'separator' },
+          { label: '隐藏 ContextOS', role: 'hide' },
+          { label: '隐藏其他', role: 'hideOthers' },
+          { label: '全部显示', role: 'unhide' },
+          { type: 'separator' },
+          { label: '退出 ContextOS', role: 'quit' }
+        ]
+      },
       {
         label: '编辑',
         submenu: [
@@ -168,17 +230,44 @@ function start() {
     return restorer.previewRestore(id)
   })
 
-  ipcMain.handle(restoreSelectedChannel, (event, id: unknown, resourceIds: unknown, versions: unknown) => {
+  ipcMain.handle(
+    restoreSelectedChannel,
+    (event, id: unknown, resourceIds: unknown, versions: unknown) => {
+      assertTrustedSender(event)
+      return restorer.restoreSelected(id, resourceIds, versions)
+    }
+  )
+
+  ipcMain.handle(shortcutStateChannel, (event): ShortcutState => {
     assertTrustedSender(event)
-    return restorer.restoreSelected(id, resourceIds, versions)
+    rendererReady = true
+    const pendingAction = pendingShortcutAction
+    pendingShortcutAction = null
+    return {
+      bindings: shortcuts.getBindings(),
+      pendingAction
+    }
   })
 
-  createWindow()
+  createWindow(false)
+
   app.on('activate', () => {
-    if (!mainWindow) createWindow()
-    else mainWindow.show()
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      createWindow(true)
+    } else {
+      bringWindowToFront(mainWindow)
+    }
   })
-  app.on('window-all-closed', () => app.quit())
+
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit()
+    }
+  })
+
+  app.on('will-quit', () => {
+    shortcuts.unregisterAll()
+  })
 }
 
 app

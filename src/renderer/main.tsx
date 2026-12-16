@@ -13,6 +13,7 @@ import {
   FolderPlus,
   Globe,
   Info,
+  Keyboard,
   Link2,
   Loader2,
   MessageSquareText,
@@ -32,6 +33,8 @@ import {
   type PickKind,
   type RestoreExecutionResult,
   type RestorePreview,
+  type ShortcutAction,
+  type ShortcutBindingStatus,
   type Snapshot,
   type SourceCaptureResult
 } from '../shared/api'
@@ -199,6 +202,10 @@ function App() {
   const [searchQuery, setSearchQuery] = useState<string>('')
   const [openMenuId, setOpenMenuId] = useState<string | null>(null)
 
+  const [shortcutBindings, setShortcutBindings] = useState<ShortcutBindingStatus[]>([])
+  const [shortcutWarningDismissed, setShortcutWarningDismissed] = useState<boolean>(false)
+  const [draftProtectedNotice, setDraftProtectedNotice] = useState<string | null>(null)
+
   const [modal, setModal] = useState<ModalMode | null>(null)
 
   // 保存面板草稿状态
@@ -238,9 +245,11 @@ function App() {
 
   const modalRef = useRef<HTMLDialogElement>(null)
   const restoreBodyRef = useRef<HTMLDivElement>(null)
+  const headerSaveBtnRef = useRef<HTMLButtonElement>(null)
   const saveNameInputRef = useRef<HTMLInputElement>(null)
   const editNameInputRef = useRef<HTMLInputElement>(null)
   const editNextStepInputRef = useRef<HTMLInputElement>(null)
+  const restoreCloseBtnRef = useRef<HTMLButtonElement>(null)
 
   const sessionRef = useRef(0)
   const requestRef = useRef<{ chrome: number; finder: number }>({ chrome: 0, finder: 0 })
@@ -249,65 +258,38 @@ function App() {
   const editLockRef = useRef(false)
   const deleteLockRef = useRef(false)
   const restoreLockRef = useRef(false)
+  const shortcutActionRef = useRef<(action: ShortcutAction, knownList?: Snapshot[]) => Promise<void>>(
+    async () => undefined
+  )
 
-  async function refreshSnapshots() {
+  async function refreshSnapshots(): Promise<Snapshot[]> {
     if (!window.contextOS?.listSnapshots) {
       setLoadingSnapshots(false)
-      return
+      return []
     }
     setLoadingSnapshots(true)
     try {
-      const list = await window.contextOS.listSnapshots()
-      setSnapshots(sortSnapshotsDesc(list))
+      const list = sortSnapshotsDesc(await window.contextOS.listSnapshots())
+      setSnapshots(list)
       setStoreError(null)
+      return list
     } catch (error) {
       setStoreError(extractMessage(error, '读取本地快照文件失败'))
+      return []
     } finally {
       setLoadingSnapshots(false)
     }
   }
 
-  useEffect(() => {
-    void refreshSnapshots()
-  }, [])
-
-  useEffect(() => {
-    if (!openMenuId) return
-    const handlePointerDown = (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null
-      if (target?.closest('[data-card-menu]')) return
-      setOpenMenuId(null)
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpenMenuId(null)
-      }
-    }
-    document.addEventListener('mousedown', handlePointerDown)
-    document.addEventListener('keydown', handleKeyDown)
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown)
-      document.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [openMenuId])
-
-  useEffect(() => {
-    const dialogEl = modalRef.current
-    if (!modal || !dialogEl) return
-    if (!dialogEl.open) {
-      dialogEl.showModal()
-    }
-    if (modal.kind === 'edit') {
-      requestAnimationFrame(() => {
-        if (modal.focusField === 'name') {
-          editNameInputRef.current?.focus()
-          editNameInputRef.current?.select()
-        } else {
-          editNextStepInputRef.current?.focus()
-        }
-      })
-    }
-  }, [modal])
+  function hasActiveLock(): boolean {
+    return (
+      pickingKind !== null ||
+      savingLockRef.current ||
+      editLockRef.current ||
+      deleteLockRef.current ||
+      restoreLockRef.current
+    )
+  }
 
   async function runSourceCapture(source: CaptureSource, session: number) {
     const reqId = ++requestRef.current[source]
@@ -341,26 +323,18 @@ function App() {
     void runSourceCapture('finder', session)
   }
 
-  function hasActiveLock(): boolean {
-    return (
-      pickingKind !== null ||
-      savingLockRef.current ||
-      editLockRef.current ||
-      deleteLockRef.current ||
-      restoreLockRef.current
-    )
-  }
-
   function openSavePanel() {
     setOpenMenuId(null)
     if (modal?.kind === 'save') {
-      modalRef.current?.focus()
+      setDraftProtectedNotice(null)
+      saveNameInputRef.current?.focus()
       return
     }
     if (hasActiveLock()) return
 
     const session = ++sessionRef.current
     dismissedKeysRef.current = new Set()
+    setDraftProtectedNotice(null)
     setSnapshotName(formatDefaultSnapshotName(new Date()))
     setNameTouched(false)
     setNextStepInput('')
@@ -387,7 +361,11 @@ function App() {
     }
   }
 
-  async function loadRestorePreview(snapshotId: string, session: number, preserveSelection: boolean) {
+  async function loadRestorePreview(
+    snapshotId: string,
+    session: number,
+    preserveSelection: boolean
+  ) {
     setRestoreLoading(true)
     setRestoreError(null)
     try {
@@ -417,6 +395,7 @@ function App() {
     setOpenMenuId(null)
     if (hasActiveLock()) return
     const session = ++sessionRef.current
+    setDraftProtectedNotice(null)
     setRestorePreview(null)
     setRestoreSelectedIds(new Set())
     setRestoreBusy(false)
@@ -426,6 +405,154 @@ function App() {
     setModal({ kind: 'restore', snapshot })
     void loadRestorePreview(snapshot.id, session, false)
   }
+
+  async function handleShortcutTrigger(action: ShortcutAction, knownList?: Snapshot[]) {
+    if (hasActiveLock()) return
+    setOpenMenuId(null)
+
+    if (action === 'save') {
+      if (modal?.kind === 'save') {
+        // 保存面板已打开时再次按快捷键只聚焦，绝不覆盖已有草稿
+        saveNameInputRef.current?.focus()
+        return
+      }
+      if (modal?.kind === 'edit' || modal?.kind === 'delete') {
+        setDraftProtectedNotice('当前有尚未完成的编辑或删除确认，请先保存修改或取消后再新建快照。')
+        if (modal.kind === 'edit') editNameInputRef.current?.focus()
+        else modalRef.current?.focus()
+        return
+      }
+      openSavePanel()
+      return
+    }
+
+    // action === 'restore-latest'
+    if (modal?.kind === 'save' || modal?.kind === 'edit' || modal?.kind === 'delete') {
+      // 保护当前打开的保存草稿或编辑草稿，不被快捷键意外覆盖
+      setDraftProtectedNotice(
+        modal.kind === 'save'
+          ? '当前正在编辑保存草稿，未自动切换到恢复预览以免丢失草稿；请先保存或取消。'
+          : '当前有尚未完成的编辑或删除确认，请先处理或取消后再打开恢复预览。'
+      )
+      if (modal.kind === 'save') saveNameInputRef.current?.focus()
+      else if (modal.kind === 'edit') editNameInputRef.current?.focus()
+      else modalRef.current?.focus()
+      return
+    }
+
+    let latestSnapshots = knownList
+    if (!latestSnapshots) {
+      if (window.contextOS?.listSnapshots) {
+        try {
+          latestSnapshots = sortSnapshotsDesc(await window.contextOS.listSnapshots())
+          setSnapshots(latestSnapshots)
+          setStoreError(null)
+        } catch (error) {
+          setStoreError(extractMessage(error, '读取本地快照文件失败'))
+          latestSnapshots = snapshots
+        }
+      } else {
+        latestSnapshots = snapshots
+      }
+    }
+
+    const sorted = sortSnapshotsDesc(latestSnapshots)
+    if (sorted.length === 0) {
+      // 没有快照时显示空首页，不直接执行任何打开操作
+      if (modal !== null) {
+        closeModal()
+      }
+      setSearchQuery('')
+      headerSaveBtnRef.current?.focus()
+      return
+    }
+
+    const latest = sorted[0]!
+    if (modal?.kind === 'restore' && modal.snapshot.id === latest.id) {
+      // 已处于最近快照的恢复预览时重复触发仅聚焦，不重置勾选状态且不自动批量打开
+      restoreCloseBtnRef.current?.focus()
+      return
+    }
+
+    openRestorePreview(latest)
+  }
+
+  shortcutActionRef.current = handleShortcutTrigger
+
+  useEffect(() => {
+    let unsubscribe: (() => void) | undefined
+
+    if (window.contextOS?.onShortcutAction) {
+      unsubscribe = window.contextOS.onShortcutAction(action => {
+        void shortcutActionRef.current(action)
+      })
+    }
+
+    void (async () => {
+      const loaded = await refreshSnapshots()
+      if (!window.contextOS?.getShortcutState) return
+      try {
+        const state = await window.contextOS.getShortcutState()
+        setShortcutBindings(state.bindings)
+        setShortcutWarningDismissed(false)
+        if (state.pendingAction) {
+          await shortcutActionRef.current(state.pendingAction, loaded)
+        }
+      } catch {
+        // Ignore shortcut state query errors in partial test environments
+      }
+    })()
+
+    return () => {
+      unsubscribe?.()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!openMenuId) return
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      if (target?.closest('[data-card-menu]')) return
+      setOpenMenuId(null)
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        const menuTrigger = document.querySelector<HTMLButtonElement>(
+          `[data-menu-trigger="${openMenuId}"]`
+        )
+        setOpenMenuId(null)
+        menuTrigger?.focus()
+      }
+    }
+    document.addEventListener('mousedown', handlePointerDown)
+    document.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown)
+      document.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [openMenuId])
+
+  useEffect(() => {
+    const dialogEl = modalRef.current
+    if (!modal || !dialogEl) return
+    if (!dialogEl.open) {
+      dialogEl.showModal()
+    }
+    requestAnimationFrame(() => {
+      if (modal.kind === 'save') {
+        saveNameInputRef.current?.focus()
+      } else if (modal.kind === 'edit') {
+        if (modal.focusField === 'name') {
+          editNameInputRef.current?.focus()
+          editNameInputRef.current?.select()
+        } else {
+          editNextStepInputRef.current?.focus()
+        }
+      } else if (modal.kind === 'restore') {
+        restoreCloseBtnRef.current?.focus()
+      }
+    })
+  }, [modal])
 
   function handleRecheckRestore() {
     if (!modal || modal.kind !== 'restore' || restoreLockRef.current || restoreLoading) return
@@ -458,15 +585,25 @@ function App() {
       const confirmedVersions: Record<string, string> = {}
       const requested = new Set(resourceIds)
       for (const { resource, status, modifiedVersion } of previewItems) {
-        if (status === 'modified' && modifiedVersion && requested.has(resource.id) &&
-            restoreSelectedIds.has(resource.id)) {
+        if (
+          status === 'modified' &&
+          modifiedVersion &&
+          requested.has(resource.id) &&
+          restoreSelectedIds.has(resource.id)
+        ) {
           confirmedVersions[resource.id] = modifiedVersion
         }
       }
-      const result = await window.contextOS.restoreSelected(snapshotId, resourceIds, confirmedVersions)
+      const result = await window.contextOS.restoreSelected(
+        snapshotId,
+        resourceIds,
+        confirmedVersions
+      )
       if (sessionRef.current !== session) return
       const changed = new Map(
-        result.failedItems.flatMap(item => item.changedItem ? [[item.resourceId, item.changedItem] as const] : [])
+        result.failedItems.flatMap(item =>
+          item.changedItem ? [[item.resourceId, item.changedItem] as const] : []
+        )
       )
       if (changed.size > 0 && restorePreview) {
         setRestorePreview({
@@ -498,6 +635,7 @@ function App() {
     setOpenMenuId(null)
     if (hasActiveLock()) return
     ++sessionRef.current
+    setDraftProtectedNotice(null)
     setEditName(snapshot.name)
     setEditNextStep(snapshot.nextStep)
     setEditError(null)
@@ -509,6 +647,7 @@ function App() {
     setOpenMenuId(null)
     if (hasActiveLock()) return
     ++sessionRef.current
+    setDraftProtectedNotice(null)
     setDeleteError(null)
     setDeleteBusy(false)
     setModal({ kind: 'delete', snapshot })
@@ -524,6 +663,7 @@ function App() {
     dismissedKeysRef.current = new Set()
     modalRef.current?.close()
     setModal(null)
+    setDraftProtectedNotice(null)
     setCandidates([])
     setSnapshotName('')
     setNameTouched(false)
@@ -714,6 +854,10 @@ function App() {
   const isModalBusy = pickingKind !== null || isSaving || editBusy || deleteBusy || restoreBusy
   const nameInvalidLive = nameTouched && !validateSnapshotName(snapshotName).ok
 
+  const failedShortcutBindings = shortcutBindings.filter(binding => !binding.registered)
+  const saveBinding = shortcutBindings.find(binding => binding.action === 'save')
+  const restoreBinding = shortcutBindings.find(binding => binding.action === 'restore-latest')
+
   const previewItems = restorePreview?.items ?? []
   const readyPreviewItems = previewItems.filter(item => item.status === 'ready')
   const modifiedPreviewItems = previewItems.filter(item => item.status === 'modified')
@@ -746,7 +890,7 @@ function App() {
             placeholder="搜索快照名称或下一步…"
             value={searchQuery}
             onChange={event => setSearchQuery(event.target.value)}
-            className="w-52 !pl-8 !pr-7 sm:w-68"
+            className="w-48 !pl-8 !pr-7 sm:w-68"
           />
           {searchQuery && (
             <button
@@ -760,19 +904,56 @@ function App() {
           )}
         </div>
 
-        <button className="primary" onClick={openSavePanel}>
+        <button
+          ref={headerSaveBtnRef}
+          type="button"
+          className="primary"
+          title={saveBinding?.registered ? '保存快照（⌘⇧S）' : '保存快照'}
+          onClick={openSavePanel}
+        >
           <Plus />保存快照
         </button>
       </header>
 
       <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-5">
         <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col">
+          {failedShortcutBindings.length > 0 && !shortcutWarningDismissed && (
+            <div
+              role="status"
+              aria-label="快捷键冲突提示"
+              className="mb-3.5 flex items-start justify-between gap-3 rounded-xl border border-amber-200 bg-amber-50/90 px-4 py-2.5 text-left text-xs leading-5 text-amber-950"
+            >
+              <div className="flex items-start gap-2.5 min-w-0">
+                <AlertTriangle className="mt-0.5 shrink-0 text-amber-600" size={15} />
+                <div className="wrap-anywhere">
+                  <p className="font-semibold">全局快捷键冲突或不可用（已自动降级为界面按钮操作）</p>
+                  <ul className="mt-0.5 space-y-0.5 text-amber-900">
+                    {failedShortcutBindings.map(item => (
+                      <li key={item.action}>
+                        {item.error ??
+                          `${item.display}（${item.label}）未能启用，请使用窗口内按钮操作。`}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+              <button
+                type="button"
+                className="icon !h-6 !w-6 shrink-0"
+                aria-label="关闭快捷键提示"
+                onClick={() => setShortcutWarningDismissed(true)}
+              >
+                <X size={14} />
+              </button>
+            </div>
+          )}
+
           {storeError && (
             <div
               role="alert"
-              className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50/90 px-4 py-3 text-left text-xs leading-5 text-red-800"
+              className="mb-3.5 flex items-start justify-between gap-3 rounded-xl border border-red-200 bg-red-50/90 px-4 py-3 text-left text-xs leading-5 text-red-800"
             >
-              <div className="flex items-start gap-2.5">
+              <div className="flex items-start gap-2.5 min-w-0">
                 <AlertCircle className="mt-0.5 shrink-0 text-red-600" size={16} />
                 <div className="wrap-anywhere">
                   <p className="font-semibold">未能读取本地快照存储</p>
@@ -792,11 +973,11 @@ function App() {
           {bannerNotice && (
             <div
               role="status"
-              className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-left text-xs text-emerald-900"
+              className="mb-3.5 flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-2.5 text-left text-xs leading-5 text-emerald-950"
             >
-              <div className="flex min-w-0 items-center gap-2">
-                <CheckCircle2 className="shrink-0 text-emerald-600" size={16} />
-                <span className="truncate font-medium">{bannerNotice}</span>
+              <div className="flex min-w-0 items-start gap-2">
+                <CheckCircle2 className="mt-0.5 shrink-0 text-emerald-600" size={15} />
+                <span className="wrap-anywhere font-medium">{bannerNotice}</span>
               </div>
               <button
                 type="button"
@@ -815,20 +996,20 @@ function App() {
               <span>正在加载快照列表…</span>
             </div>
           ) : snapshots.length === 0 ? (
-            <div className="m-auto flex flex-col items-center py-6 text-center">
+            <div className="m-auto flex flex-col items-center py-5 text-center">
               <img src={folderIllustration} alt="" className="illustration" />
               <h1 className="mt-4 text-[25px] font-semibold tracking-tight">还没有快照</h1>
               <p className="mt-2 mb-6 max-w-md text-[14.5px] leading-6 text-slate-500">
                 采集当前打开的 Chrome 普通窗口网页与 Finder 文件夹，补充本地资料文件并记下一句下一步，方便稍后接续工作。
               </p>
-              <button className="primary large" onClick={openSavePanel}>
+              <button type="button" className="primary large" onClick={openSavePanel}>
                 <Plus />保存快照
               </button>
             </div>
           ) : filteredSnapshots.length === 0 ? (
-            <div className="m-auto flex flex-col items-center py-14 text-center">
+            <div className="m-auto flex flex-col items-center py-12 text-center">
               <Search className="text-slate-400" size={38} strokeWidth={1.5} />
-              <h2 className="mt-3 text-lg font-semibold text-slate-800">
+              <h2 className="mt-3 wrap-anywhere max-w-lg text-lg font-semibold text-slate-800">
                 未找到匹配“{searchQuery.trim()}”的快照
               </h2>
               <p className="mt-1.5 mb-5 text-sm text-slate-500">
@@ -843,7 +1024,7 @@ function App() {
               </button>
             </div>
           ) : (
-            <div className="space-y-3 pb-4">
+            <div className="space-y-3 pb-3">
               <div className="flex items-center justify-between text-xs text-slate-500">
                 <span>
                   {searchQuery.trim()
@@ -898,8 +1079,10 @@ function App() {
                           <div className="relative" data-card-menu>
                             <button
                               type="button"
+                              data-menu-trigger={snapshot.id}
                               className="secondary !h-[32px] !w-[32px] !p-0"
                               aria-label={`更多操作：${snapshot.name}`}
+                              aria-haspopup="menu"
                               aria-expanded={menuOpen}
                               onClick={() =>
                                 setOpenMenuId(prev => (prev === snapshot.id ? null : snapshot.id))
@@ -971,6 +1154,27 @@ function App() {
         </div>
       </main>
 
+      <footer className="flex shrink-0 flex-wrap items-center justify-center gap-x-4 gap-y-1 border-t border-slate-200/60 bg-white/60 px-6 py-2.5 text-xs text-slate-500">
+        <span className="inline-flex items-center gap-1.5">
+          <Keyboard size={14} className="text-slate-400" />
+          <span>全局快捷键：</span>
+          <kbd>⌘⇧S</kbd>
+          <span>
+            保存快照{saveBinding && !saveBinding.registered ? '（未启用，请用按钮）' : ''}
+          </span>
+        </span>
+        <span aria-hidden="true" className="text-slate-300">
+          ·
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <kbd>⌘⇧R</kbd>
+          <span>
+            恢复最近快照预览
+            {restoreBinding && !restoreBinding.registered ? '（未启用，请用按钮）' : ''}
+          </span>
+        </span>
+      </footer>
+
       <dialog
         ref={modalRef}
         className={modal?.kind === 'edit' || modal?.kind === 'delete' ? 'compact' : ''}
@@ -982,8 +1186,8 @@ function App() {
       >
         {modal?.kind === 'save' && (
           <>
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-3.5">
-              <div>
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-100 px-6 py-3.5">
+              <div className="min-w-0 flex-1 text-left">
                 <h2 id="panel-heading" className="text-lg font-semibold">
                   保存快照
                 </h2>
@@ -993,7 +1197,7 @@ function App() {
               </div>
               <button
                 type="button"
-                className="icon"
+                className="icon shrink-0"
                 aria-label="关闭面板"
                 disabled={isModalBusy}
                 onClick={closeModal}
@@ -1003,6 +1207,26 @@ function App() {
             </div>
 
             <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-6 py-4">
+              {draftProtectedNotice && (
+                <div
+                  role="status"
+                  className="flex items-start justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/90 px-3.5 py-2.5 text-left text-xs leading-5 text-amber-950"
+                >
+                  <div className="flex items-start gap-2 min-w-0">
+                    <Info className="mt-0.5 shrink-0 text-amber-600" size={15} />
+                    <span className="wrap-anywhere">{draftProtectedNotice}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="icon !h-5 !w-5 shrink-0"
+                    aria-label="关闭草稿保护提示"
+                    onClick={() => setDraftProtectedNotice(null)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+              )}
+
               <section
                 aria-label="快照名称与下一步"
                 className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/50 p-3.5"
@@ -1399,14 +1623,14 @@ function App() {
         )}
 
         {modal?.kind === 'edit' && (
-          <form onSubmit={event => void handleSubmitEdit(event)} className="flex flex-col">
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-4">
+          <form onSubmit={event => void handleSubmitEdit(event)} className="flex min-h-0 flex-1 flex-col">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-100 px-6 py-4">
               <h2 id="panel-heading" className="text-lg font-semibold">
                 编辑快照信息
               </h2>
               <button
                 type="button"
-                className="icon"
+                className="icon shrink-0"
                 aria-label="关闭面板"
                 disabled={editBusy}
                 onClick={closeModal}
@@ -1415,7 +1639,16 @@ function App() {
               </button>
             </div>
 
-            <div className="space-y-3.5 px-6 py-4 text-left">
+            <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto px-6 py-4 text-left">
+              {draftProtectedNotice && (
+                <p
+                  role="status"
+                  className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+                >
+                  {draftProtectedNotice}
+                </p>
+              )}
+
               <label className="flex flex-col gap-1.5">
                 <span className="text-xs font-semibold text-slate-700">
                   快照名称 <span className="text-red-600">*</span>
@@ -1457,7 +1690,7 @@ function App() {
               )}
             </div>
 
-            <div className="flex justify-end gap-2.5 border-t border-slate-100 px-6 py-3.5">
+            <div className="flex shrink-0 justify-end gap-2.5 border-t border-slate-100 px-6 py-3.5">
               <button
                 type="button"
                 className="secondary"
@@ -1481,13 +1714,13 @@ function App() {
 
         {modal?.kind === 'delete' && (
           <>
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-4">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-100 px-6 py-4">
               <h2 id="panel-heading" className="text-lg font-semibold">
                 确认删除快照
               </h2>
               <button
                 type="button"
-                className="icon"
+                className="icon shrink-0"
                 aria-label="关闭面板"
                 disabled={deleteBusy}
                 onClick={closeModal}
@@ -1496,7 +1729,16 @@ function App() {
               </button>
             </div>
 
-            <div className="space-y-3 px-6 py-5 text-left">
+            <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-6 py-5 text-left">
+              {draftProtectedNotice && (
+                <p
+                  role="status"
+                  className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-950"
+                >
+                  {draftProtectedNotice}
+                </p>
+              )}
+
               <p className="wrap-anywhere text-sm text-slate-800">
                 确定删除快照“<span className="font-semibold">{modal.snapshot.name}</span>”吗？
               </p>
@@ -1511,7 +1753,7 @@ function App() {
               )}
             </div>
 
-            <div className="flex justify-end gap-2.5 border-t border-slate-100 px-6 py-3.5">
+            <div className="flex shrink-0 justify-end gap-2.5 border-t border-slate-100 px-6 py-3.5">
               <button
                 type="button"
                 className="secondary"
@@ -1540,8 +1782,8 @@ function App() {
 
         {modal?.kind === 'restore' && (
           <>
-            <div className="flex shrink-0 items-center justify-between border-b border-slate-100 px-6 py-3.5">
-              <div className="min-w-0 text-left">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-100 px-6 py-3.5">
+              <div className="min-w-0 flex-1 text-left">
                 <h2 id="panel-heading" className="truncate text-lg font-semibold">
                   恢复快照 · {restorePreview?.snapshot.name ?? modal.snapshot.name}
                 </h2>
@@ -1554,6 +1796,7 @@ function App() {
                 </p>
               </div>
               <button
+                ref={restoreCloseBtnRef}
                 type="button"
                 className="icon shrink-0"
                 aria-label="关闭面板"

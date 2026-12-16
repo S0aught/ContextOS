@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import {
   captureSourceChannel,
   captureSourcesChannel,
@@ -8,11 +8,14 @@ import {
   previewRestoreChannel,
   restoreSelectedChannel,
   saveSnapshotChannel,
+  shortcutStateChannel,
+  shortcutTriggerChannel,
   updateNoteChannel,
   type CaptureSource,
   type ContextAPI,
   type PickKind,
-  type SaveSnapshotInput
+  type SaveSnapshotInput,
+  type ShortcutAction
 } from '../shared/api'
 
 async function invokeClean<T>(channel: string, ...args: unknown[]): Promise<T> {
@@ -38,7 +41,19 @@ const api: ContextAPI = {
   deleteSnapshot: (id: string) => invokeClean(deleteSnapshotChannel, id),
   previewRestore: (id: string) => invokeClean(previewRestoreChannel, id),
   restoreSelected: (id, resourceIds, confirmedVersions) =>
-    invokeClean(restoreSelectedChannel, id, resourceIds, confirmedVersions)
+    invokeClean(restoreSelectedChannel, id, resourceIds, confirmedVersions),
+  getShortcutState: () => invokeClean(shortcutStateChannel),
+  onShortcutAction: listener => {
+    const handler = (_event: IpcRendererEvent, action: unknown) => {
+      if (action === 'save' || action === 'restore-latest') {
+        listener(action as ShortcutAction)
+      }
+    }
+    ipcRenderer.on(shortcutTriggerChannel, handler)
+    return () => {
+      ipcRenderer.removeListener(shortcutTriggerChannel, handler)
+    }
+  }
 }
 
 contextBridge.exposeInMainWorld('contextOS', api)
