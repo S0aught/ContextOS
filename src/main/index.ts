@@ -31,6 +31,7 @@ import { captureSource, captureSources } from './capture'
 import { pickResources } from './picker'
 import { createRestoreService } from './restore'
 import { selfCheck } from './self-check'
+import { checkMacShortcuts } from './shortcut-check'
 import { createShortcutManager } from './shortcuts'
 import { createSnapshotStore } from './storage'
 
@@ -108,7 +109,7 @@ function createWindow(stealFocusOnShow = false) {
   void win.loadURL(home)
 }
 
-function dispatchShortcutAction(action: ShortcutAction) {
+function dispatchShortcutAction(action: ShortcutAction, fromHotkey = false) {
   if (!mainWindow || mainWindow.isDestroyed()) {
     pendingShortcutAction = action
     createWindow(true)
@@ -117,21 +118,23 @@ function dispatchShortcutAction(action: ShortcutAction) {
 
   bringWindowToFront(mainWindow)
   if (rendererReady) {
-    mainWindow.webContents.send(shortcutTriggerChannel, action)
+    mainWindow.webContents.send(shortcutTriggerChannel, action, fromHotkey)
   } else {
     pendingShortcutAction = action
   }
 }
 
-function start() {
+async function start() {
+  const executable = app.isPackaged
+    ? join(process.resourcesPath, 'shortcut-check')
+    : join(__dirname, '../../build/shortcut-check')
+  const checks = await checkMacShortcuts(executable)
   const store = createSnapshotStore(app.getPath('userData'))
   const restorer = createRestoreService(store, {
     openExternal: url => shell.openExternal(url),
     openPath: targetPath => shell.openPath(targetPath)
   })
-  const shortcuts = createShortcutManager(globalShortcut, action => {
-    dispatchShortcutAction(action)
-  })
+  const shortcuts = createShortcutManager(globalShortcut, action => dispatchShortcutAction(action, true), checks)
   shortcuts.registerAll()
 
   Menu.setApplicationMenu(
@@ -277,7 +280,7 @@ app
       await selfCheck(process.resourcesPath)
       app.exit(0)
     } else {
-      start()
+      await start()
     }
   })
   .catch(error => {

@@ -141,3 +141,37 @@ describe('全局快捷键注册、冲突降级、防重复注册与退出注销 
     expect(mock.callbacks.size).toBe(2)
   })
 })
+
+describe('macOS 快捷键占用检查', () => {
+  test('即使 Electron 会接受同键，遇到独占注册也跳过保存键，恢复键仍启用', () => {
+    const mock = createMockShortcutAdapter()
+    const manager = createShortcutManager(mock.adapter, () => {}, {
+      save: 'occupied', 'restore-latest': 'clear'
+    })
+    const [save, restore] = manager.registerAll()
+    expect(save.registered).toBe(false)
+    expect(save.error).toContain('占用')
+    expect(restore.registered).toBe(true)
+    expect(mock.registerHistory).toEqual([RESTORE_SHORTCUT_ACCELERATOR])
+  })
+
+  test('系统保留键和检测异常分别提示，不误报可用', () => {
+    const mock = createMockShortcutAdapter()
+    const manager = createShortcutManager(mock.adapter, () => {}, {
+      save: 'system', 'restore-latest': 'unknown'
+    })
+    const [save, restore] = manager.registerAll()
+    expect(save.error).toContain('系统')
+    expect(restore.error).toContain('无法检查')
+    expect(mock.registerHistory).toEqual([])
+  })
+
+  test('注册后复核失败时立即释放本次登记，不注销原有登记', () => {
+    const mock = createMockShortcutAdapter({failAccelerators: new Set([RESTORE_SHORTCUT_ACCELERATOR])})
+    mock.adapter.isRegistered = () => false
+    const manager = createShortcutManager(mock.adapter, () => {})
+    expect(manager.registerAll().every(item => !item.registered)).toBe(true)
+    expect(mock.callbacks.size).toBe(0)
+    expect(mock.unregisterHistory).toEqual([SAVE_SHORTCUT_ACCELERATOR])
+  })
+})

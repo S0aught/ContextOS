@@ -7,13 +7,17 @@
   "author": "ContextOS",
   "main": "out/main/index.js",
   "scripts": {
+    "build:shortcuts": "clang -fobjc-arc -framework Cocoa -framework Carbon native/shortcut-check.m -o build/shortcut-check",
+    "predev": "npm run build:shortcuts",
     "dev": "electron-vite dev",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "prebuild": "npm run build:shortcuts",
     "build": "electron-vite build",
     "pack:mac": "npm run build && electron-builder --mac dir --arm64",
     "check:mac": "\"dist/mac-arm64/ContextOS.app/Contents/MacOS/ContextOS\" --self-check",
     "postinstall": "install-electron",
+    "test:shortcuts": "npm run build:shortcuts && clang -fobjc-arc -framework Cocoa -framework Carbon tests/shortcut-conflict.m -o build/test-shortcuts && build/test-shortcuts build/shortcut-check",
     "test:panel": "npm run build && electron tests/capture-panel.cjs"
   },
   "engines": {

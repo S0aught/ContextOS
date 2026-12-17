@@ -204,6 +204,9 @@ function App() {
 
   const [shortcutBindings, setShortcutBindings] = useState<ShortcutBindingStatus[]>([])
   const [shortcutWarningDismissed, setShortcutWarningDismissed] = useState<boolean>(false)
+  const [checkingKeys, setCheckingKeys] = useState(false)
+  const [receivedKeys, setReceivedKeys] = useState<ShortcutAction[]>([])
+  const [checkFinished, setCheckFinished] = useState(false)
   const [draftProtectedNotice, setDraftProtectedNotice] = useState<string | null>(null)
 
   const [modal, setModal] = useState<ModalMode | null>(null)
@@ -479,15 +482,26 @@ function App() {
 
   shortcutActionRef.current = handleShortcutTrigger
 
+  function keyStatus(binding: ShortcutBindingStatus | undefined) {
+    if (!binding) return ''
+    if (!binding.registered) return '（未启用，请用按钮）'
+    if (receivedKeys.includes(binding.action)) return '（已响应）'
+    if (checkingKeys) return '（等待按键）'
+    return checkFinished ? '（未收到，请检查占用）' : '（待验证）'
+  }
+
   useEffect(() => {
-    let unsubscribe: (() => void) | undefined
+    return window.contextOS?.onShortcutAction?.((action, fromHotkey) => {
+      if (fromHotkey) {
+        setReceivedKeys(keys => keys.includes(action) ? keys : [...keys, action])
+        if (checkingKeys) return
+      }
+      setCheckingKeys(false)
+      void shortcutActionRef.current(action)
+    })
+  }, [checkingKeys])
 
-    if (window.contextOS?.onShortcutAction) {
-      unsubscribe = window.contextOS.onShortcutAction(action => {
-        void shortcutActionRef.current(action)
-      })
-    }
-
+  useEffect(() => {
     void (async () => {
       const loaded = await refreshSnapshots()
       if (!window.contextOS?.getShortcutState) return
@@ -502,10 +516,6 @@ function App() {
         // Ignore shortcut state query errors in partial test environments
       }
     })()
-
-    return () => {
-      unsubscribe?.()
-    }
   }, [])
 
   useEffect(() => {
@@ -875,7 +885,7 @@ function App() {
 
   return (
     <div className="flex h-dvh flex-col">
-      <header className="flex shrink-0 items-center gap-3">
+      <header inert={checkingKeys} className="flex shrink-0 items-center gap-3">
         <img src={logo} width="30" alt="" />
         <span className="mr-auto text-[20px] font-semibold tracking-tight">ContextOS</span>
 
@@ -915,7 +925,7 @@ function App() {
         </button>
       </header>
 
-      <main className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-5">
+      <main inert={checkingKeys} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-5">
         <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col">
           {failedShortcutBindings.length > 0 && !shortcutWarningDismissed && (
             <div
@@ -1155,12 +1165,18 @@ function App() {
       </main>
 
       <footer className="flex shrink-0 flex-wrap items-center justify-center gap-x-4 gap-y-1 border-t border-slate-200/60 bg-white/60 px-6 py-2.5 text-xs text-slate-500">
+        {checkingKeys && (
+          <p role="status" className="w-full text-center leading-5 text-slate-700">
+            请先保存其他应用的工作，再逐一按下待验证的组合键。验证期间只记录响应，不打开面板。
+            <br />若其他应用也响应，说明存在同键冲突，请调整该应用的快捷键或使用窗口按钮。
+          </p>
+        )}
         <span className="inline-flex items-center gap-1.5">
           <Keyboard size={14} className="text-slate-400" />
           <span>全局快捷键：</span>
           <kbd>⌘⇧S</kbd>
           <span>
-            保存快照{saveBinding && !saveBinding.registered ? '（未启用，请用按钮）' : ''}
+            保存快照{keyStatus(saveBinding)}
           </span>
         </span>
         <span aria-hidden="true" className="text-slate-300">
@@ -1170,9 +1186,23 @@ function App() {
           <kbd>⌘⇧R</kbd>
           <span>
             恢复最近快照预览
-            {restoreBinding && !restoreBinding.registered ? '（未启用，请用按钮）' : ''}
+            {keyStatus(restoreBinding)}
           </span>
         </span>
+        {shortcutBindings.some(item => item.registered) && (
+          <button
+            type="button"
+            className="ghost small"
+            aria-label={checkingKeys ? '结束快捷键验证' : '验证全局快捷键'}
+            onClick={() => {
+              if (!checkingKeys) setReceivedKeys([])
+              setCheckFinished(checkingKeys)
+              setCheckingKeys(!checkingKeys)
+            }}
+          >
+            {checkingKeys ? '结束验证' : '验证按键'}
+          </button>
+        )}
       </footer>
 
       <dialog

@@ -44,9 +44,9 @@ const api: ContextAPI = {
     invokeClean(restoreSelectedChannel, id, resourceIds, confirmedVersions),
   getShortcutState: () => invokeClean(shortcutStateChannel),
   onShortcutAction: listener => {
-    const handler = (_event: IpcRendererEvent, action: unknown) => {
+    const handler = (_event: IpcRendererEvent, action: unknown, fromHotkey: unknown) => {
       if (action === 'save' || action === 'restore-latest') {
-        listener(action as ShortcutAction)
+        listener(action as ShortcutAction, fromHotkey === true)
       }
     }
     ipcRenderer.on(shortcutTriggerChannel, handler)

@@ -8,8 +8,8 @@ if (process.type === 'renderer') {
 
   window.__shortcutTestHarness = {
     state,
-    emit(action) {
-      for (const fn of listeners) fn(action)
+    emit(action, fromHotkey = true) {
+      for (const fn of listeners) fn(action, fromHotkey)
     }
   }
 
@@ -549,6 +549,25 @@ async function exerciseShortcutsAndMinSize() {
   if (!document.querySelector('footer')?.textContent.includes('未启用，请用按钮')) {
     throw Error('底栏未以文字明确标注冲突快捷键状态')
   }
+
+  const checkButton = () => document.querySelector('[aria-label="验证全局快捷键"]')
+  const footer = () => document.querySelector('footer').textContent
+  if (!checkButton() || !footer().includes('待验证')) throw Error('注册成功不能当作已收到按键')
+  harness.emit('restore-latest', false)
+  await flush()
+  if (!footer().includes('待验证')) throw Error('菜单点击不应验证快捷键')
+  checkButton().click()
+  await flush()
+  document.querySelector('[aria-label="结束快捷键验证"]').click()
+  await flush()
+  if (!footer().includes('未收到')) throw Error('未收到按键时应提示检查占用')
+  checkButton().click()
+  await flush()
+  harness.emit('restore-latest')
+  await flush()
+  if (!footer().includes('已响应') || dialog.open) throw Error('验证只记录响应，不切换面板')
+  document.querySelector('[aria-label="结束快捷键验证"]').click()
+  await flush()
 
   // 2. 无快照时触发 restore-latest 快捷键：保持空首页，不弹出恢复面板、不执行恢复
   harness.emit('restore-latest')

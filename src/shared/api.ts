@@ -165,5 +165,5 @@ export interface ContextAPI {
     confirmedVersions?: Record<string, string>
   ): Promise<RestoreExecutionResult>
   getShortcutState(): Promise<ShortcutState>
-  onShortcutAction(listener: (action: ShortcutAction) => void): () => void
+  onShortcutAction(listener: (action: ShortcutAction, fromHotkey: boolean) => void): () => void
 }

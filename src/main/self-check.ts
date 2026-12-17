@@ -4,9 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
+import { checkMacShortcuts } from './shortcut-check'
+
 const execFileAsync = promisify(execFile)
 
 export async function selfCheck(resources: string) {
+  const checks = await checkMacShortcuts(join(resources, 'shortcut-check'))
+  if (Object.values(checks).includes('unknown')) throw new Error('无法检查 macOS 快捷键')
+  console.log('通过：macOS 快捷键检测工具可执行')
   const scriptsDir = join(resources, 'scripts')
   const checkScript = join(scriptsDir, 'check.applescript')
   const { stdout } = await execFileAsync('/usr/bin/osascript', [checkScript], { timeout: 10000 })

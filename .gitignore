@@ -9,3 +9,19 @@ snapshots.json*
 
 /docs/
 /AGENTS.md
+
+# 本地验收记录和交付材料
+/reports/
+/test-results/
+/playwright-report/
+/test-report.*
+/acceptance-report.*
+/*验收记录*
+/progress.md
+/*验收报告*
+/*测试报告*
+/交付版/
+
+# 构建时生成的 macOS 检测工具
+/build/shortcut-check
+/build/test-shortcuts
