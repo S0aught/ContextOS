@@ -1,5 +1,6 @@
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import {
+  automationSettingsChannel,
   captureSourceChannel,
   captureSourcesChannel,
   deleteSnapshotChannel,
@@ -8,6 +9,7 @@ import {
   previewRestoreChannel,
   restoreSelectedChannel,
   saveSnapshotChannel,
+  shortcutRecheckChannel,
   shortcutStateChannel,
   shortcutTriggerChannel,
   updateNoteChannel,
@@ -42,6 +44,8 @@ const api: ContextAPI = {
   previewRestore: (id: string) => invokeClean(previewRestoreChannel, id),
   restoreSelected: (id, resourceIds, confirmedVersions) =>
     invokeClean(restoreSelectedChannel, id, resourceIds, confirmedVersions),
+  openAutomationSettings: () => invokeClean(automationSettingsChannel),
+  recheckShortcuts: () => invokeClean(shortcutRecheckChannel),
   getShortcutState: () => invokeClean(shortcutStateChannel),
   onShortcutAction: listener => {
     const handler = (_event: IpcRendererEvent, action: unknown, fromHotkey: unknown) => {

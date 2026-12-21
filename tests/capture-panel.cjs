@@ -30,6 +30,10 @@ if (process.type === 'renderer') {
     async listSnapshots() {
       return [...state.snapshots]
     },
+    async recheckShortcuts() {
+      const { bindings } = await window.contextOS.getShortcutState()
+      return bindings.map(({ error, ...spec }) => ({ ...spec, registered: true }))
+    },
     async getShortcutState() {
       return {
         bindings: [
@@ -49,7 +53,7 @@ if (process.type === 'renderer') {
             registered: true
           }
         ],
-        pendingAction: null
+        pendingAction: JSON.parse(sessionStorage.getItem('pendingAction') || 'null')
       }
     },
     onShortcutAction(fn) {
@@ -120,7 +124,24 @@ async function checkPanel() {
   })
   await shortcutWin.loadFile(join(__dirname, '../out/renderer/index.html'))
   await shortcutWin.webContents.executeJavaScript(`(${exerciseShortcutsAndMinSize})()`)
+  for (const fromHotkey of [true, false]) {
+    const action = { action: 'restore-latest', fromHotkey }
+    await shortcutWin.webContents.executeJavaScript(
+      `sessionStorage.setItem('pendingAction', JSON.stringify(${JSON.stringify(action)}))`
+    )
+    await shortcutWin.loadFile(join(__dirname, '../out/renderer/index.html'))
+    await shortcutWin.webContents.executeJavaScript(`(${exercisePendingAction})(${fromHotkey})`)
+  }
   shortcutWin.destroy()
+}
+
+async function exercisePendingAction(fromHotkey) {
+  for (let frame = 0; frame < 60; frame++) {
+    await new Promise(resolve => requestAnimationFrame(resolve))
+    const footer = document.querySelector('footer')?.textContent || ''
+    if (footer.includes(fromHotkey ? '已响应' : '待验证')) return
+  }
+  throw Error('窗口重建后应区分菜单操作和实际快捷键响应')
 }
 
 async function exercisePanel() {
@@ -162,6 +183,55 @@ async function exercisePanel() {
   await open()
   expectCalls('chrome', 'finder')
   await close()
+
+  const field = label => document.querySelector(`[aria-label="${label}"]`)
+  const setInput = (label, value) => {
+    const input = field(label)
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+  }
+  for (const [index, denied] of ['chrome', 'finder'].entries()) {
+    let allowed = false
+    let attempts = 0
+    window.contextOS.openAutomationSettings = async () => {
+      if (++attempts === 1) throw Error('无法打开')
+    }
+    window.contextOS.captureSource = async source => {
+      calls.push(source)
+      if (source === denied && !allowed) return { source, status: 'denied', items: [] }
+      const item = source === 'chrome'
+        ? { kind: 'web', label: '参考网页', url: 'https://example.org/' }
+        : { kind: 'folder', label: '参考目录', path: '/tmp/example' }
+      return { source, status: 'ok', items: [item] }
+    }
+    await open()
+    expectCalls('chrome', 'finder')
+    const card = field('自动采集状态').children[index]
+    const button = text => [...card.querySelectorAll('button')].find(b => b.textContent === text)
+    if (attempts || !button('重新检测')) throw Error('拒绝后应等待用户操作')
+    setInput('快照名称', '保留草稿')
+    setInput('下一步备注', '接着做')
+    const other = denied === 'chrome' ? '选择 参考目录' : '选择 参考网页'
+    await click(field(other))
+    await click(button('手动添加'))
+    if (denied === 'chrome' ? document.activeElement !== field('网页地址')
+      : document.activeElement.textContent !== '添加文件夹') throw Error('手动添加焦点错误')
+    setInput('网页地址', 'https://example.com/draft')
+    await click(button('打开系统设置'))
+    if (!document.body.textContent.includes('无法打开系统设置')) throw Error('缺少手动设置路径')
+    await click(button('打开系统设置'))
+    if (attempts !== 2 || document.body.textContent.includes('无法打开系统设置')) throw Error('设置重试失败')
+    expectCalls()
+    allowed = true
+    await click(button('重新检测'))
+    expectCalls(denied)
+    if (button('打开系统设置') || !field('选择 参考网页') || !field('选择 参考目录') ||
+      field(other).checked || field('快照名称').value !== '保留草稿' ||
+      field('下一步备注').value !== '接着做' || field('网页地址').value !== 'https://example.com/draft') {
+      throw Error('权限恢复后应补充候选并保留原有选择与输入')
+    }
+    await close()
+  }
 }
 
 async function exerciseSnapshotManagement() {
@@ -569,6 +639,17 @@ async function exerciseShortcutsAndMinSize() {
   document.querySelector('[aria-label="结束快捷键验证"]').click()
   await flush()
 
+  const recheck = () => document.querySelector('[aria-label="重新检测快捷键"]')
+  if (!conflictBanner.contains(recheck())) throw Error('冲突时应提供重新检测')
+  document.querySelector('[aria-label="关闭快捷键提示"]').click()
+  await flush()
+  recheck().click()
+  await flush()
+  if (document.querySelector('[aria-label="快捷键冲突提示"]') ||
+    !footer().includes('待验证') || !footer().includes('已响应') || footer().includes('未启用')) {
+    throw Error('重检应恢复冲突键，并保留另一键的响应状态')
+  }
+
   // 2. 无快照时触发 restore-latest 快捷键：保持空首页，不弹出恢复面板、不执行恢复
   harness.emit('restore-latest')
   await flush()
@@ -695,7 +776,7 @@ async function exerciseShortcutsAndMinSize() {
 }
 
 app.whenReady().then(checkPanel).then(() => {
-  console.log('通过：单来源采集、保存校验、搜索编辑删除、恢复确认重试、快捷键冲突降级与 800x560 布局检查')
+  console.log('通过：单来源采集、权限引导与重检、保存校验、搜索编辑删除、恢复确认重试、快捷键冲突恢复与 800x560 布局检查')
   app.exit(0)
 }).catch(error => {
   console.error(error)

@@ -11,6 +11,7 @@ import {
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import {
+  automationSettingsChannel,
   captureSourceChannel,
   captureSourcesChannel,
   deleteSnapshotChannel,
@@ -20,6 +21,7 @@ import {
   previewRestoreChannel,
   restoreSelectedChannel,
   saveSnapshotChannel,
+  shortcutRecheckChannel,
   shortcutStateChannel,
   shortcutTriggerChannel,
   updateNoteChannel,
@@ -43,7 +45,7 @@ const scriptsDir = app.isPackaged
 
 let mainWindow: BrowserWindow | null = null
 let rendererReady = false
-let pendingShortcutAction: ShortcutAction | null = null
+let pendingShortcutAction: ShortcutState['pendingAction'] = null
 
 function assertTrustedSender(event: IpcMainInvokeEvent): BrowserWindow {
   const win = mainWindow
@@ -105,13 +107,14 @@ function createWindow(stealFocusOnShow = false) {
   win.on('closed', () => {
     mainWindow = null
     rendererReady = false
+    pendingShortcutAction = null
   })
   void win.loadURL(home)
 }
 
 function dispatchShortcutAction(action: ShortcutAction, fromHotkey = false) {
   if (!mainWindow || mainWindow.isDestroyed()) {
-    pendingShortcutAction = action
+    pendingShortcutAction = { action, fromHotkey }
     createWindow(true)
     return
   }
@@ -120,7 +123,7 @@ function dispatchShortcutAction(action: ShortcutAction, fromHotkey = false) {
   if (rendererReady) {
     mainWindow.webContents.send(shortcutTriggerChannel, action, fromHotkey)
   } else {
-    pendingShortcutAction = action
+    pendingShortcutAction = { action, fromHotkey }
   }
 }
 
@@ -241,7 +244,25 @@ async function start() {
     }
   )
 
-  ipcMain.handle(shortcutStateChannel, (event): ShortcutState => {
+  ipcMain.handle(automationSettingsChannel, event => {
+    assertTrustedSender(event)
+    return shell.openExternal(
+      'x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Automation'
+    )
+  })
+
+  let rechecking: Promise<ShortcutState['bindings']> | null = null
+  let quitting = false
+  ipcMain.handle(shortcutRecheckChannel, event => {
+    assertTrustedSender(event)
+    rechecking ??= checkMacShortcuts(executable)
+      .then(result => quitting ? shortcuts.getBindings() : shortcuts.recheck(result))
+      .finally(() => { rechecking = null })
+    return rechecking
+  })
+
+  ipcMain.handle(shortcutStateChannel, async (event): Promise<ShortcutState> => {
+    if (rechecking) await rechecking
     assertTrustedSender(event)
     rendererReady = true
     const pendingAction = pendingShortcutAction
@@ -269,6 +290,7 @@ async function start() {
   })
 
   app.on('will-quit', () => {
+    quitting = true
     shortcuts.unregisterAll()
   })
 }

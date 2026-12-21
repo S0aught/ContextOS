@@ -9,6 +9,8 @@ export const updateNoteChannel = 'snapshots:update-note'
 export const deleteSnapshotChannel = 'snapshots:delete'
 export const previewRestoreChannel = 'restore:preview'
 export const restoreSelectedChannel = 'restore:selected'
+export const automationSettingsChannel = 'settings:open-automation'
+export const shortcutRecheckChannel = 'shortcuts:recheck'
 export const shortcutStateChannel = 'shortcuts:state'
 export const shortcutTriggerChannel = 'shortcuts:trigger'
 
@@ -138,12 +140,13 @@ export interface ShortcutBindingStatus {
   display: string
   label: string
   registered: boolean
+  checkUnavailable?: boolean
   error?: string
 }
 
 export interface ShortcutState {
   bindings: ShortcutBindingStatus[]
-  pendingAction: ShortcutAction | null
+  pendingAction: { action: ShortcutAction; fromHotkey: boolean } | null
 }
 
 export interface ContextAPI {
@@ -164,6 +167,8 @@ export interface ContextAPI {
     resourceIds: string[],
     confirmedVersions?: Record<string, string>
   ): Promise<RestoreExecutionResult>
+  openAutomationSettings(): Promise<void>
+  recheckShortcuts(): Promise<ShortcutBindingStatus[]>
   getShortcutState(): Promise<ShortcutState>
   onShortcutAction(listener: (action: ShortcutAction, fromHotkey: boolean) => void): () => void
 }

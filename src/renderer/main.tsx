@@ -150,7 +150,7 @@ function describeSourceState(source: CaptureSource, state: SourceState): {
       return {
         tone: 'warn',
         summary: '自动化权限被拒绝',
-        detail: `请在“系统设置 → 隐私与安全性 → 自动化”中允许 ContextOS 控制 ${appName}，再手动重试；也可直接手动添加。`
+        detail: `请在“系统设置 → 隐私与安全性 → 自动化”中允许 ContextOS 控制 ${appName}，返回后点击「重新检测」采集该来源。`
       }
     case 'error':
     default:
@@ -206,13 +206,19 @@ function App() {
   const [shortcutWarningDismissed, setShortcutWarningDismissed] = useState<boolean>(false)
   const [checkingKeys, setCheckingKeys] = useState(false)
   const [receivedKeys, setReceivedKeys] = useState<ShortcutAction[]>([])
-  const [checkFinished, setCheckFinished] = useState(false)
+  const [missedKeys, setMissedKeys] = useState<ShortcutAction[]>([])
+  const [rechecking, setRechecking] = useState(false)
+  const [recheckMessage, setRecheckMessage] = useState('')
   const [draftProtectedNotice, setDraftProtectedNotice] = useState<string | null>(null)
 
   const [modal, setModal] = useState<ModalMode | null>(null)
 
   // 保存面板草稿状态
   const [noticeAck, setNoticeAck] = useState<boolean>(readCaptureNoticeAck)
+  const [settingsBusy, setSettingsBusy] = useState(false)
+  const [settingsFailed, setSettingsFailed] = useState(false)
+  const manualUrlRef = useRef<HTMLInputElement>(null)
+  const manualFolderRef = useRef<HTMLButtonElement>(null)
   const [chromeState, setChromeState] = useState<SourceState>({ phase: 'awaiting_consent' })
   const [finderState, setFinderState] = useState<SourceState>({ phase: 'awaiting_consent' })
   const [snapshotName, setSnapshotName] = useState<string>('')
@@ -296,6 +302,7 @@ function App() {
 
   async function runSourceCapture(source: CaptureSource, session: number) {
     const reqId = ++requestRef.current[source]
+    setSettingsFailed(false)
     const setSourceState = source === 'chrome' ? setChromeState : setFinderState
     setSourceState({ phase: 'loading' })
 
@@ -338,6 +345,8 @@ function App() {
     const session = ++sessionRef.current
     dismissedKeysRef.current = new Set()
     setDraftProtectedNotice(null)
+    setSettingsBusy(false)
+    setSettingsFailed(false)
     setSnapshotName(formatDefaultSnapshotName(new Date()))
     setNameTouched(false)
     setNextStepInput('')
@@ -487,13 +496,45 @@ function App() {
     if (!binding.registered) return '（未启用，请用按钮）'
     if (receivedKeys.includes(binding.action)) return '（已响应）'
     if (checkingKeys) return '（等待按键）'
-    return checkFinished ? '（未收到，请检查占用）' : '（待验证）'
+    return missedKeys.includes(binding.action) ? '（未收到，请检查占用）' : '（待验证）'
+  }
+
+  async function recheckShortcuts() {
+    if (checkingKeys || rechecking) return
+    setRechecking(true)
+    setRecheckMessage('')
+    try {
+      const bindings = await window.contextOS.recheckShortcuts()
+      setShortcutBindings(bindings)
+      setShortcutWarningDismissed(false)
+      setReceivedKeys(keys => keys.filter(key => bindings.some(b => b.action === key && b.registered)))
+      setMissedKeys([])
+      if (bindings.some(b => b.checkUnavailable)) {
+        setRecheckMessage('本次未能检查全部键位，已保留仍注册的快捷键。')
+      } else if (bindings.every(b => b.registered)) {
+        setRecheckMessage('两组快捷键均已注册，可通过「验证按键」检查响应。')
+      }
+    } catch {
+      setRecheckMessage('无法重新检测，请稍后再试。')
+    } finally {
+      setRechecking(false)
+    }
+  }
+
+  useEffect(() => {
+    if (!recheckMessage) return
+    const timer = window.setTimeout(() => setRecheckMessage(''), 5000)
+    return () => window.clearTimeout(timer)
+  }, [recheckMessage])
+
+  function markReceived(action: ShortcutAction) {
+    setReceivedKeys(keys => keys.includes(action) ? keys : [...keys, action])
   }
 
   useEffect(() => {
     return window.contextOS?.onShortcutAction?.((action, fromHotkey) => {
       if (fromHotkey) {
-        setReceivedKeys(keys => keys.includes(action) ? keys : [...keys, action])
+        markReceived(action)
         if (checkingKeys) return
       }
       setCheckingKeys(false)
@@ -510,7 +551,9 @@ function App() {
         setShortcutBindings(state.bindings)
         setShortcutWarningDismissed(false)
         if (state.pendingAction) {
-          await shortcutActionRef.current(state.pendingAction, loaded)
+          const { action, fromHotkey } = state.pendingAction
+          if (fromHotkey) markReceived(action)
+          await shortcutActionRef.current(action, loaded)
         }
       } catch {
         // Ignore shortcut state query errors in partial test environments
@@ -697,6 +740,19 @@ function App() {
     startBothCaptures(sessionRef.current)
   }
 
+  async function openAutomationSettings() {
+    const session = sessionRef.current
+    setSettingsBusy(true)
+    setSettingsFailed(false)
+    try {
+      await window.contextOS.openAutomationSettings()
+    } catch {
+      if (session === sessionRef.current) setSettingsFailed(true)
+    } finally {
+      if (session === sessionRef.current) setSettingsBusy(false)
+    }
+  }
+
   function handleRetrySource(source: CaptureSource) {
     void runSourceCapture(source, sessionRef.current)
   }
@@ -865,6 +921,19 @@ function App() {
   const nameInvalidLive = nameTouched && !validateSnapshotName(snapshotName).ok
 
   const failedShortcutBindings = shortcutBindings.filter(binding => !binding.registered)
+  const showShortcutWarning = failedShortcutBindings.length > 0 && !shortcutWarningDismissed
+  const recheckButton = (
+    <button
+      type="button"
+      className="ghost small"
+      aria-label="重新检测快捷键"
+      disabled={rechecking}
+      onClick={() => void recheckShortcuts()}
+    >
+      <RefreshCw className={rechecking ? 'animate-spin' : ''} />
+      {rechecking ? '检测中…' : '重新检测'}
+    </button>
+  )
   const saveBinding = shortcutBindings.find(binding => binding.action === 'save')
   const restoreBinding = shortcutBindings.find(binding => binding.action === 'restore-latest')
 
@@ -927,7 +996,7 @@ function App() {
 
       <main inert={checkingKeys} className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 py-5">
         <div className="mx-auto flex w-full max-w-4xl flex-1 flex-col">
-          {failedShortcutBindings.length > 0 && !shortcutWarningDismissed && (
+          {showShortcutWarning && (
             <div
               role="status"
               aria-label="快捷键冲突提示"
@@ -945,6 +1014,7 @@ function App() {
                       </li>
                     ))}
                   </ul>
+                  {recheckButton}
                 </div>
               </div>
               <button
@@ -1165,6 +1235,9 @@ function App() {
       </main>
 
       <footer className="flex shrink-0 flex-wrap items-center justify-center gap-x-4 gap-y-1 border-t border-slate-200/60 bg-white/60 px-6 py-2.5 text-xs text-slate-500">
+        {recheckMessage && !checkingKeys && (
+          <p role="status" className="w-full text-center">{recheckMessage}</p>
+        )}
         {checkingKeys && (
           <p role="status" className="w-full text-center leading-5 text-slate-700">
             请先保存其他应用的工作，再逐一按下待验证的组合键。验证期间只记录响应，不打开面板。
@@ -1189,14 +1262,19 @@ function App() {
             {keyStatus(restoreBinding)}
           </span>
         </span>
+        {!checkingKeys && !showShortcutWarning && shortcutBindings.length > 0 && recheckButton}
         {shortcutBindings.some(item => item.registered) && (
           <button
             type="button"
             className="ghost small"
+            disabled={rechecking}
             aria-label={checkingKeys ? '结束快捷键验证' : '验证全局快捷键'}
             onClick={() => {
               if (!checkingKeys) setReceivedKeys([])
-              setCheckFinished(checkingKeys)
+              setRecheckMessage('')
+              setMissedKeys(checkingKeys
+                ? shortcutBindings.filter(b => b.registered && !receivedKeys.includes(b.action)).map(b => b.action)
+                : [])
               setCheckingKeys(!checkingKeys)
             }}
           >
@@ -1336,6 +1414,7 @@ function App() {
                   const state = source === 'chrome' ? chromeState : finderState
                   const info = describeSourceState(source, state)
                   const isLoading = state.phase === 'loading'
+                  const denied = state.phase === 'done' && state.result.status === 'denied'
                   const title = source === 'chrome' ? 'Google Chrome' : 'Finder'
                   return (
                     <div
@@ -1358,7 +1437,7 @@ function App() {
                           onClick={() => handleRetrySource(source)}
                         >
                           <RefreshCw className={isLoading ? 'animate-spin' : ''} size={13} />
-                          {state.phase === 'awaiting_consent' ? '采集' : '重试'}
+                          {state.phase === 'awaiting_consent' ? '采集' : denied ? '重新检测' : '重试'}
                         </button>
                       </div>
                       <div className="mt-1.5 flex items-start gap-1.5 text-xs leading-5">
@@ -1379,9 +1458,38 @@ function App() {
                           {info.detail && <p className="text-slate-500">{info.detail}</p>}
                         </div>
                       </div>
+                      {denied && (
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          <button
+                            type="button"
+                            className="secondary small"
+                            disabled={isSaving || settingsBusy}
+                            onClick={() => void openAutomationSettings()}
+                          >
+                            打开系统设置
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost small"
+                            disabled={isSaving}
+                            onClick={() => {
+                              const target = source === 'chrome' ? manualUrlRef.current : manualFolderRef.current
+                              target?.focus()
+                              target?.scrollIntoView({ block: 'nearest' })
+                            }}
+                          >
+                            手动添加
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )
                 })}
+                {settingsFailed && (
+                  <p role="alert" className="col-span-full text-xs text-amber-900">
+                    无法打开系统设置，请手动前往「隐私与安全性 → 自动化」，授权后返回重新检测。
+                  </p>
+                )}
               </section>
 
               <section
@@ -1395,6 +1503,7 @@ function App() {
                       type="button"
                       className="secondary small"
                       disabled={pickingKind !== null || isSaving}
+                      ref={manualFolderRef}
                       onClick={() => void handlePickLocal('folder')}
                     >
                       <FolderPlus />
@@ -1415,6 +1524,7 @@ function App() {
                 <form className="flex flex-wrap gap-2" onSubmit={handleAddWebUrl}>
                   <input
                     type="text"
+                    ref={manualUrlRef}
                     aria-label="网页地址"
                     placeholder="https://example.com/参考网页"
                     value={urlInput}

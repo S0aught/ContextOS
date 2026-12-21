@@ -13,6 +13,7 @@ export interface GlobalShortcutAdapter {
 
 export interface ShortcutManager {
   registerAll(): ShortcutBindingStatus[]
+  recheck(checks: ShortcutChecks): ShortcutBindingStatus[]
   getBindings(): ShortcutBindingStatus[]
   unregisterAll(): void
 }
@@ -49,78 +50,64 @@ export function createShortcutManager(
     clear: '未能注册，可能已被其他应用占用'
   }
   const ownedAccelerators = new Set<string>()
-  let hasAttemptedRegistration = false
-  let bindings: ShortcutBindingStatus[] = SHORTCUT_SPECS.map(spec => ({
-    action: spec.action,
-    accelerator: spec.accelerator,
-    display: spec.display,
-    label: spec.label,
-    registered: false
-  }))
+  let bindings: ShortcutBindingStatus[] | null = null
+
+  function release(accelerator: string) {
+    if (!ownedAccelerators.delete(accelerator)) return
+    try {
+      adapter.unregister(accelerator)
+    } catch {
+      // 已禁用本地回调，不让单个键的注销失败影响另一键。
+    }
+  }
+
+  function getBindings(): ShortcutBindingStatus[] {
+    return bindings?.map(item => ({ ...item })) ??
+      SHORTCUT_SPECS.map(spec => ({ ...spec, registered: false }))
+  }
+
+  function recheck(results: ShortcutChecks): ShortcutBindingStatus[] {
+    bindings = SHORTCUT_SPECS.map(spec => {
+      const { action, accelerator } = spec
+      const check = results[action]
+      try {
+        if (check === 'system' || check === 'occupied') {
+          release(accelerator)
+        } else {
+          // 临时探测失败不影响已确认仍在本进程注册的键。
+          if (ownedAccelerators.has(accelerator)) {
+            if (adapter.isRegistered(accelerator)) {
+              return { ...spec, registered: true, checkUnavailable: check === 'unknown' }
+            }
+            ownedAccelerators.delete(accelerator)
+          }
+          if (check === 'clear' && adapter.register(accelerator, () => {
+            if (ownedAccelerators.has(accelerator)) onTrigger(action)
+          })) {
+            ownedAccelerators.add(accelerator)
+            if (adapter.isRegistered(accelerator)) return { ...spec, registered: true }
+            release(accelerator)
+          }
+        }
+      } catch {
+        release(accelerator)
+      }
+      return {
+        ...spec,
+        registered: false,
+        error: `${spec.display}（${spec.label}）${reasons[check]}，请使用窗口内按钮。`
+      }
+    })
+    return getBindings()
+  }
 
   return {
-    registerAll(): ShortcutBindingStatus[] {
-      // 防止重复注册同一组全局快捷键
-      if (hasAttemptedRegistration) {
-        return bindings.map(item => ({ ...item }))
-      }
-      hasAttemptedRegistration = true
-
-      bindings = SHORTCUT_SPECS.map(spec => {
-        const check = checks[spec.action]
-        let registered = false
-        if (check === 'clear') {
-          try {
-            if (adapter.register(spec.accelerator, () => {
-              if (ownedAccelerators.has(spec.accelerator)) onTrigger(spec.action)
-            })) {
-              ownedAccelerators.add(spec.accelerator)
-              registered = adapter.isRegistered(spec.accelerator)
-            }
-          } catch {
-            registered = false
-          }
-          if (!registered && ownedAccelerators.delete(spec.accelerator)) {
-            try {
-              adapter.unregister(spec.accelerator)
-            } catch {
-              // 未通过复核的回调已禁用。
-            }
-          }
-        }
-
-        if (registered) return { ...spec, registered }
-        return {
-          ...spec,
-          registered,
-          error: `${spec.display}（${spec.label}）${reasons[check]}，请使用窗口内按钮。`
-        }
-      })
-
-      return bindings.map(item => ({ ...item }))
-    },
-
-    getBindings(): ShortcutBindingStatus[] {
-      return bindings.map(item => ({ ...item }))
-    },
-
-    unregisterAll(): void {
-      for (const accelerator of ownedAccelerators) {
-        try {
-          adapter.unregister(accelerator)
-        } catch {
-          // Ignore teardown errors during shutdown
-        }
-      }
-      ownedAccelerators.clear()
-      hasAttemptedRegistration = false
-      bindings = SHORTCUT_SPECS.map(spec => ({
-        action: spec.action,
-        accelerator: spec.accelerator,
-        display: spec.display,
-        label: spec.label,
-        registered: false
-      }))
+    registerAll: () => bindings ? getBindings() : recheck(checks),
+    recheck,
+    getBindings,
+    unregisterAll() {
+      for (const accelerator of ownedAccelerators) release(accelerator)
+      bindings = null
     }
   }
 }
