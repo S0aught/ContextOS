@@ -6,7 +6,7 @@ import { createRestoreService } from '../src/main/restore'
 import { createSnapshotStore } from '../src/main/storage'
 
 describe('恢复只读预览与变化检测 (T04)', () => {
-  test('保留、修改、移走三份资料文件后预览：状态准确，预览不触发打开，变化项默认不选，缺失项禁用', async () => {
+  test('保留、修改、删除三份资料文件后预览：状态准确，预览不触发打开，变化项默认不选，缺失项禁用', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'contextos-restore-store-'))
     const workDir = await mkdtemp(join(tmpdir(), 'contextos-restore-work-'))
     onTestFinished(async () => {
@@ -18,11 +18,11 @@ describe('恢复只读预览与变化检测 (T04)', () => {
     await mkdir(labDir)
     const keepTxt = join(labDir, '记录.txt')
     const csvPath = join(labDir, 'latency.csv')
-    const movedTxt = join(labDir, '补充说明.txt')
+    const missingTxt = join(labDir, '补充说明.txt')
 
     await writeFile(keepTxt, '待核对第 3 组单位\n', 'utf8')
     await writeFile(csvPath, 'group,latency,unit\n1,30,ms\n2,45,ms\n3,0.08,s\n', 'utf8')
-    await writeFile(movedTxt, '测试截图替代说明\n', 'utf8')
+    await writeFile(missingTxt, '测试截图替代说明\n', 'utf8')
 
     const store1 = createSnapshotStore(dataDir)
     const saved = await store1.saveSnapshot({
@@ -34,13 +34,13 @@ describe('恢复只读预览与变化检测 (T04)', () => {
         { kind: 'folder', label: '网络实验', path: labDir },
         { kind: 'file', label: '记录.txt', path: keepTxt },
         { kind: 'file', label: 'latency.csv', path: csvPath },
-        { kind: 'file', label: '补充说明.txt', path: movedTxt }
+        { kind: 'file', label: '补充说明.txt', path: missingTxt }
       ]
     })
 
-    // 修改 CSV 内容，并将补充说明移出目录
+    // 修改 CSV 内容，并删除补充说明
     await writeFile(csvPath, 'group,latency,unit\n1,30,ms\n2,45,ms\n3,80,ms\n', 'utf8')
-    await rename(movedTxt, join(workDir, '已移走的补充说明.txt'))
+    await rm(missingTxt)
 
     const openedUrls: string[] = []
     const openedPaths: string[] = []
@@ -192,7 +192,7 @@ describe('选择性批量恢复、失败隔离、防双击与仅重试失败项 
     expect(opened).toEqual([dir, path])
   })
 
-  test('勾选多项后在执行前移走一项、双击并发调用、openPath 返回错误文字及仅重试失败项', async () => {
+  test('旧快照勾选多项后在执行前移走一项、双击并发调用、openPath 返回错误文字及仅重试失败项', async () => {
     const dataDir = await mkdtemp(join(tmpdir(), 'contextos-exec-store-'))
     const workDir = await mkdtemp(join(tmpdir(), 'contextos-exec-work-'))
     onTestFinished(async () => {
@@ -225,6 +225,12 @@ describe('选择性批量恢复、失败隔离、防双击与仅重试失败项 
         { kind: 'file', label: '补充说明.txt', path: unselectedTxt }
       ]
     })
+
+    // 无定位标识的旧快照仍按路径恢复，原件放回后应能重试。
+    for (const resource of saved.resources) {
+      if (resource.kind !== 'web') delete resource.identity
+    }
+    await writeFile(store.storePath, JSON.stringify({ version: 1, snapshots: [saved] }))
 
     const preview = await createRestoreService(store, {
       openExternal: async () => undefined,

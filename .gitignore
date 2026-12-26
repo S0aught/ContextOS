@@ -2,10 +2,29 @@ node_modules/
 out/
 dist/
 coverage/
-.DS_Store
+.vite/
+.cache/
 *.log
 *.tsbuildinfo
+
+# 本地快照和写入时的临时文件
 snapshots.json*
+.snapshots.json.*.tmp
+
+# 本地环境配置、签名证书和私钥
+.env
+.env.*
+!.env.example
+*.p12
+*.pfx
+*.key
+
+# 编辑器配置和 macOS 元数据
+.vscode/
+.idea/
+.DS_Store
+._*
+.AppleDouble
 
 /docs/
 /AGENTS.md
@@ -22,6 +41,9 @@ snapshots.json*
 /*测试报告*
 /交付版/
 
-# 构建时生成的 macOS 检测工具
-/build/shortcut-check
-/build/test-shortcuts
+# 编译产物和 macOS 安装包，保留应用图标
+/build/*
+!/build/icon.png
+*.dmg
+*.pkg
+*.app/

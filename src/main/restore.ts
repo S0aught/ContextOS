@@ -1,5 +1,6 @@
-import { access, constants, lstat } from 'node:fs/promises'
-import { extname, isAbsolute, resolve } from 'node:path'
+import type { BigIntStats } from 'node:fs'
+import { access, constants } from 'node:fs/promises'
+import { basename, extname, isAbsolute, resolve } from 'node:path'
 import {
   extensions,
   type FileResource,
@@ -14,6 +15,7 @@ import {
 } from '../shared/api'
 import { parseWebCandidate } from '../shared/resources'
 import { isBundlePath } from './capture'
+import { locateFile, modificationMs } from './file-location'
 import type { SnapshotStore } from './storage'
 
 export interface RestoreOpeners {
@@ -83,225 +85,96 @@ function inspectWebResource(resource: WebResource): RestorePreviewItem {
   }
 }
 
-async function inspectFolderResource(resource: FolderResource): Promise<RestorePreviewItem> {
-  if (typeof resource.path !== 'string' || !isAbsolute(resource.path)) {
-    return {
-      resource,
-      status: 'unavailable',
-      statusText: '无法访问',
-      reason: '目录路径格式无效',
-      selectable: false,
-      defaultChecked: false
-    }
-  }
-
-  const normalized = resolve(resource.path)
-  const normalizedResource: FolderResource = { ...resource, path: normalized }
-
-  if (isBundlePath(normalized)) {
-    return {
-      resource: normalizedResource,
-      status: 'unavailable',
-      statusText: '无法访问',
-      reason: '不支持将应用程序包作为普通文件夹打开',
-      selectable: false,
-      defaultChecked: false
-    }
-  }
-
-  let info
-  try {
-    info = await lstat(normalized)
-  } catch (error) {
-    return {
-      resource: normalizedResource,
-      status: 'unavailable',
-      statusText: '无法访问',
-      reason: describeFsError(error, '目录'),
-      selectable: false,
-      defaultChecked: false
-    }
-  }
-
-  if (!info.isDirectory()) {
-    return {
-      resource: normalizedResource,
-      status: 'unavailable',
-      statusText: '无法访问',
-      reason: '目标路径已不是普通文件夹',
-      selectable: false,
-      defaultChecked: false
-    }
-  }
-
-  try {
-    await access(normalized, constants.R_OK | constants.X_OK)
-  } catch (error) {
-    return {
-      resource: normalizedResource,
-      status: 'unavailable',
-      statusText: '无法访问',
-      reason: describeFsError(error, '目录'),
-      selectable: false,
-      defaultChecked: false
-    }
-  }
-
+function unavailable(resource: Resource, reason: string): RestorePreviewItem {
   return {
-    resource: normalizedResource,
-    status: 'ready',
-    statusText: '可用文件夹',
-    selectable: true,
-    defaultChecked: true
+    resource,
+    status: 'unavailable',
+    statusText: '无法访问',
+    reason,
+    selectable: false,
+    defaultChecked: false
   }
 }
 
-async function inspectFileResource(resource: FileResource): Promise<RestorePreviewItem> {
-  if (typeof resource.path !== 'string' || !isAbsolute(resource.path)) {
-    return {
-      resource,
-      status: 'unavailable',
-      statusText: '无法访问',
-      reason: '文件路径格式无效',
-      selectable: false,
-      defaultChecked: false
-    }
+async function inspectLocalResource(
+  resource: FileResource | FolderResource,
+  info: BigIntStats,
+  replaced: boolean
+): Promise<RestorePreviewItem> {
+  const folder = resource.kind === 'folder'
+  if (isBundlePath(resource.path)) {
+    return unavailable(resource, folder ? '不支持将应用程序包作为普通文件夹打开' : '不支持打开应用程序包内文件')
+  }
+  if (resource.path.split('/').some(part => part === '.Trash' || part === '.Trashes')) {
+    return unavailable(resource, '资料位于废纸篓，请先移出后重新检查')
   }
 
-  const normalized = resolve(resource.path)
-  const normalizedResource: FileResource = { ...resource, path: normalized }
-
-  if (isBundlePath(normalized)) {
-    return {
-      resource: normalizedResource,
-      status: 'unavailable',
-      statusText: '无法访问',
-      reason: '不支持打开应用程序包内文件',
-      selectable: false,
-      defaultChecked: false
+  if (folder) {
+    if (!info.isDirectory()) return unavailable(resource, '目标路径已不是普通文件夹')
+    if (replaced) return unavailable(resource, '原路径已被其他文件夹占用，未找到原文件夹')
+  } else {
+    if (!extensions.includes(extname(resource.path).slice(1).toLowerCase())) {
+      return unavailable(resource, '不支持打开该类型的文件')
     }
-  }
-
-  if (!extensions.includes(extname(normalized).slice(1).toLowerCase())) {
-    return {
-      resource: normalizedResource,
-      status: 'unavailable',
-      statusText: '无法访问',
-      reason: '不支持打开该类型的文件',
-      selectable: false,
-      defaultChecked: false
-    }
-  }
-
-  let info
-  try {
-    info = await lstat(normalized)
-  } catch (error) {
-    return {
-      resource: normalizedResource,
-      status: 'unavailable',
-      statusText: '无法访问',
-      reason: describeFsError(error, '文件'),
-      selectable: false,
-      defaultChecked: false
-    }
-  }
-
-  if (!info.isFile()) {
-    return {
-      resource: normalizedResource,
-      status: 'unavailable',
-      statusText: '无法访问',
-      reason: '目标路径已不是普通文件',
-      selectable: false,
-      defaultChecked: false
-    }
-  }
-
-  if ((info.mode & 0o111) !== 0) {
-    return {
-      resource: normalizedResource,
-      status: 'unavailable',
-      statusText: '无法访问',
-      reason: '拒绝打开含可执行权限的文件',
-      selectable: false,
-      defaultChecked: false
-    }
+    if (!info.isFile()) return unavailable(resource, '目标路径已不是普通文件')
+    if ((info.mode & 0o111n) !== 0n) return unavailable(resource, '拒绝打开含可执行权限的文件')
   }
 
   try {
-    await access(normalized, constants.R_OK)
+    await access(resource.path, folder ? constants.R_OK | constants.X_OK : constants.R_OK)
   } catch (error) {
-    return {
-      resource: normalizedResource,
-      status: 'unavailable',
-      statusText: '无法访问',
-      reason: describeFsError(error, '文件'),
-      selectable: false,
-      defaultChecked: false
-    }
+    return unavailable(resource, describeFsError(error, folder ? '目录' : '文件'))
   }
 
-  // 仅用于本次预览和确认，保留快照中原始的比较基准。
-  const modifiedVersion = `${info.size}:${info.mtimeMs}`
-  const hasValidBaseline =
-    typeof resource.size === 'number' &&
-    Number.isFinite(resource.size) &&
-    resource.size >= 0 &&
-    typeof resource.mtimeMs === 'number' &&
-    Number.isFinite(resource.mtimeMs) &&
-    resource.mtimeMs > 0
-
-  if (!hasValidBaseline) {
-    return {
-      resource: normalizedResource,
-      status: 'modified',
-      modifiedVersion,
-      statusText: '可能已修改',
-      reason: '比较信息不足，勾选后将打开当前版本',
-      selectable: true,
-      defaultChecked: false
-    }
-  }
-
-  const sizeChanged = info.size !== resource.size
-  const mtimeChanged = info.mtimeMs !== resource.mtimeMs
-
-  if (sizeChanged || mtimeChanged) {
-    const detail =
-      sizeChanged && mtimeChanged
-        ? '文件大小与修改时间均与保存时不同'
-        : sizeChanged
-          ? '文件大小与保存时不同'
-          : '文件修改时间与保存时不同'
-    return {
-      resource: normalizedResource,
-      status: 'modified',
-      modifiedVersion,
-      statusText: '可能已修改',
-      reason: `${detail}，勾选后将打开当前版本`,
-      selectable: true,
-      defaultChecked: false
+  if (!folder) {
+    const sizeChanged = Number(info.size) !== resource.size
+    const mtimeChanged = modificationMs(info) !== resource.mtimeMs
+    const insufficient = !Number.isFinite(resource.size) || resource.size < 0 ||
+      !Number.isFinite(resource.mtimeMs) || resource.mtimeMs <= 0
+    if (replaced || insufficient || sizeChanged || mtimeChanged) {
+      let detail = '文件修改时间与保存时不同'
+      if (replaced) detail = '未找到原文件，原路径的文件可能已被替换'
+      else if (insufficient) detail = '比较信息不足'
+      else if (sizeChanged && mtimeChanged) detail = '文件大小与修改时间均与保存时不同'
+      else if (sizeChanged) detail = '文件大小与保存时不同'
+      return {
+        resource,
+        status: 'modified',
+        modifiedVersion: [info.dev, info.ino, info.birthtimeNs, info.size, info.mtimeNs, resource.path].join(':'),
+        statusText: replaced ? '可能已替换' : '可能已修改',
+        reason: `${detail}，勾选后将打开当前版本`,
+        selectable: true,
+        defaultChecked: false
+      }
     }
   }
 
   return {
-    resource: normalizedResource,
+    resource,
     status: 'ready',
-    statusText: '未发现变化',
+    statusText: folder ? '可用文件夹' : '未发现变化',
     selectable: true,
     defaultChecked: true
   }
 }
 
 export async function inspectResourceForRestore(resource: Resource): Promise<RestorePreviewItem> {
-  if (resource.kind === 'web') {
-    return inspectWebResource(resource)
+  if (resource.kind === 'web') return inspectWebResource(resource)
+  const kind = resource.kind === 'folder' ? '目录' : '文件'
+  if (typeof resource.path !== 'string' || !isAbsolute(resource.path)) {
+    return unavailable(resource, `${kind}路径格式无效`)
   }
-  if (resource.kind === 'folder') {
-    return inspectFolderResource(resource)
+  try {
+    const { path, info, replaced } = await locateFile(resource.path, resource.identity)
+    const moved = path !== resolve(resource.path)
+    const current = { ...resource, path }
+    if (moved && resource.label === basename(resource.path)) current.label = basename(path)
+    const item = await inspectLocalResource(current, info, replaced)
+    if (moved) item.originalPath = resource.path
+    return item
+  } catch (error) {
+    return unavailable(resource, describeFsError(error, kind))
   }
-  return inspectFileResource(resource)
 }
 
 async function findSnapshotOrThrow(store: SnapshotStore, rawId: unknown): Promise<Snapshot> {
@@ -388,7 +261,8 @@ export function createRestoreService(
             continue
           }
 
-          const targetKey = canonicalPreviewKey(resource)
+          const inspected = await inspectResourceForRestore(resource)
+          const targetKey = canonicalPreviewKey(inspected.resource)
           if (!targetKey.startsWith('web-invalid:')) {
             if (executedTargets.has(targetKey)) {
               skippedCount += 1
@@ -397,7 +271,6 @@ export function createRestoreService(
             executedTargets.add(targetKey)
           }
 
-          const inspected = await inspectResourceForRestore(resource)
           const displayTarget =
             inspected.resource.kind === 'web'
               ? inspected.resource.url

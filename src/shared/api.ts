@@ -43,7 +43,15 @@ export interface WebResource {
   url: string
 }
 
+export interface FileIdentity {
+  volume: string
+  device: string
+  inode: string
+  birthtimeNs: string
+}
+
 export interface FolderResource {
+  identity?: FileIdentity
   id: string
   kind: 'folder'
   label: string
@@ -51,6 +59,7 @@ export interface FolderResource {
 }
 
 export interface FileResource {
+  identity?: FileIdentity
   id: string
   kind: 'file'
   label: string
@@ -100,6 +109,7 @@ export interface CaptureSourcesResult {
 export type RestoreItemStatus = 'ready' | 'modified' | 'unavailable'
 
 export interface RestorePreviewItem {
+  originalPath?: string
   resource: Resource
   status: RestoreItemStatus
   modifiedVersion?: string

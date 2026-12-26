@@ -27,7 +27,8 @@ import {
   sortSnapshotsDesc,
   validateSnapshotName
 } from '../shared/resources'
-import { inspectFolder, isBundlePath } from './capture'
+import { isBundlePath } from './capture'
+import { identifyFile, isFileIdentity, modificationMs } from './file-location'
 
 export interface StoreFsOps {
   mkdir: typeof mkdir
@@ -73,6 +74,7 @@ function isValidStoredResource(value: unknown): value is Resource {
     return check.ok
   }
 
+  if (record.identity !== undefined && !isFileIdentity(record.identity)) return false
   if (record.kind === 'folder') {
     return typeof record.path === 'string' && isAbsolute(record.path)
   }
@@ -147,18 +149,22 @@ async function resolveCandidateForSave(raw: unknown): Promise<ResolvedCandidate>
       throw new Error(`不支持将应用程序包作为普通文件夹保存：${basename(normalized)}`)
     }
     const fallbackLabel = cleanTitle(candidate.label, basename(normalized) || normalized)
-    const folder = await inspectFolder(normalized)
-    if (!folder) {
-      return { ok: false, unavailableLabel: fallbackLabel }
-    }
-    return {
-      ok: true,
-      resource: {
-        id: randomUUID(),
-        kind: 'folder',
-        label: cleanTitle(candidate.label, folder.label),
-        path: folder.path
+    try {
+      const info = await lstat(normalized, { bigint: true })
+      if (!info.isDirectory()) return { ok: false, unavailableLabel: fallbackLabel }
+      await access(normalized, constants.R_OK | constants.X_OK)
+      return {
+        ok: true,
+        resource: {
+          id: randomUUID(),
+          kind: 'folder',
+          label: fallbackLabel,
+          path: normalized,
+          identity: await identifyFile(info)
+        }
       }
+    } catch {
+      return { ok: false, unavailableLabel: fallbackLabel }
     }
   }
 
@@ -175,8 +181,8 @@ async function resolveCandidateForSave(raw: unknown): Promise<ResolvedCandidate>
       throw new Error(`不支持保存该类型文件：${fileLabel}`)
     }
     try {
-      const info = await lstat(normalized)
-      if (!info.isFile() || (info.mode & 0o111) !== 0) {
+      const info = await lstat(normalized, { bigint: true })
+      if (!info.isFile() || (info.mode & 0o111n) !== 0n) {
         return { ok: false, unavailableLabel: fileLabel }
       }
       await access(normalized, constants.R_OK)
@@ -187,8 +193,9 @@ async function resolveCandidateForSave(raw: unknown): Promise<ResolvedCandidate>
           kind: 'file',
           label: fileLabel,
           path: normalized,
-          size: info.size,
-          mtimeMs: info.mtimeMs
+          identity: await identifyFile(info),
+          size: Number(info.size),
+          mtimeMs: modificationMs(info)
         }
       }
     } catch {

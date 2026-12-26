@@ -453,7 +453,8 @@ async function exerciseRestorePanel() {
             defaultChecked: true
           },
           {
-            resource: snapshot.resources[2],
+            resource: { ...snapshot.resources[2], path: '/tmp/归档/latency.csv' },
+            originalPath: snapshot.resources[2].path,
             status: 'modified',
             modifiedVersion: '41:101',
             statusText: '可能已修改',
@@ -528,6 +529,11 @@ async function exerciseRestorePanel() {
     throw Error('恢复面板顶部未突出展示下一步')
   }
 
+  if (!dialog.textContent.includes('已定位新路径') ||
+      !dialog.textContent.includes('当前位置：/tmp/归档/latency.csv') ||
+      !dialog.textContent.includes('保存时：/tmp/lab/latency.csv')) {
+    throw Error('已移动的资料未展示新旧路径')
+  }
   const webBox = document.querySelector('[aria-label="选择恢复 示例文档"]')
   const modBox = document.querySelector('[aria-label="选择恢复 latency.csv"]')
   const missBox = document.querySelector('[aria-label="选择恢复 补充说明.txt"]')

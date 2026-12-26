@@ -4,6 +4,8 @@ electronDist: node_modules/electron/dist
 files:
   - out/**/*
 extraResources:
+  - from: build/file-location
+    to: file-location
   - from: build/shortcut-check
     to: shortcut-check
   - from: resources/scripts

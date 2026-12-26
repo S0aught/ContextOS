@@ -2195,6 +2195,11 @@ function App() {
                                       >
                                         {item.statusText}
                                       </span>
+                                      {item.originalPath && (
+                                        <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700">
+                                          已定位新路径
+                                        </span>
+                                      )}
                                       {item.status === 'modified' && checked && (
                                         <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] text-indigo-700">
                                           已确认打开当前版本
@@ -2202,8 +2207,13 @@ function App() {
                                       )}
                                     </div>
                                     <p className="mt-0.5 select-text text-xs leading-5 text-slate-500">
-                                      {target}
+                                      {item.originalPath && '当前位置：'}{target}
                                     </p>
+                                    {item.originalPath && (
+                                      <p className="select-text text-xs leading-5 text-slate-500">
+                                        保存时：{item.originalPath}
+                                      </p>
+                                    )}
                                     {item.reason && (
                                       <p
                                         className={`mt-0.5 text-xs ${
