@@ -1,8 +1,10 @@
 import { execFile } from 'node:child_process'
 import { access, constants, lstat } from 'node:fs/promises'
-import { basename, isAbsolute, join, resolve } from 'node:path'
+import { basename, extname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import type {
+  CandidateFile,
+  DocumentApp,
   CandidateFolder,
   CandidateWeb,
   CaptureErrorReason,
@@ -10,6 +12,7 @@ import type {
   CaptureSourcesResult,
   SourceCaptureResult
 } from '../shared/api'
+import { documentApps, extensions, isCaptureSource, isDocumentApp } from '../shared/api'
 import { dedupeResources, parseWebCandidate } from '../shared/resources'
 
 const execFileAsync = promisify(execFile)
@@ -31,7 +34,8 @@ const BUNDLE_SUFFIXES = [
 
 export type RunScript = (
   scriptPath: string,
-  timeoutMs: number
+  timeoutMs: number,
+  bundleId?: string
 ) => Promise<{ stdout: string; stderr: string }>
 
 export type ValidateFolder = (rawPath: string) => Promise<CandidateFolder | null>
@@ -49,6 +53,38 @@ export function isBundlePath(targetPath: string): boolean {
       const lower = segment.toLowerCase()
       return BUNDLE_SUFFIXES.some(suffix => lower.endsWith(suffix) && lower.length > suffix.length)
     })
+}
+
+export function supportsDocument(app: unknown, path: string): app is DocumentApp {
+  return isDocumentApp(app) && documentApps[app].formats.includes(extname(path).slice(1).toLowerCase())
+}
+
+export async function inspectFile(
+  rawPath: unknown,
+  sourceApp?: DocumentApp
+): Promise<CandidateFile | null> {
+  if (typeof rawPath !== 'string' || !isAbsolute(rawPath)) {
+    return null
+  }
+  const normalized = resolve(rawPath)
+  if (
+    isBundlePath(normalized) ||
+    (sourceApp && !supportsDocument(sourceApp, normalized)) ||
+    !extensions.includes(extname(normalized).slice(1).toLowerCase())
+  ) {
+    return null
+  }
+  try {
+    const info = await lstat(normalized)
+    if (!info.isFile() || (info.mode & 0o111) !== 0) return null
+    await access(normalized, constants.R_OK)
+  } catch {
+    return null
+  }
+  return {
+    kind: 'file', label: basename(normalized), path: normalized,
+    ...(sourceApp && { sourceApp })
+  }
 }
 
 export async function inspectFolder(rawPath: string): Promise<CandidateFolder | null> {
@@ -73,8 +109,9 @@ export async function inspectFolder(rawPath: string): Promise<CandidateFolder | 
   }
 }
 
-const defaultRunScript: RunScript = async (scriptPath, timeoutMs) => {
-  const { stdout, stderr } = await execFileAsync('/usr/bin/osascript', [scriptPath], {
+const defaultRunScript: RunScript = async (scriptPath, timeoutMs, bundleId) => {
+  const args = bundleId ? [scriptPath, bundleId] : [scriptPath]
+  const { stdout, stderr } = await execFileAsync('/usr/bin/osascript', args, {
     timeout: timeoutMs,
     maxBuffer: MAX_OUTPUT_BYTES
   })
@@ -167,44 +204,52 @@ export function parseChromeOutput(stdout: string): SourceCaptureResult<Candidate
   }
 }
 
-export async function parseFinderOutput(
+async function parseLocalOutput<T extends CandidateFolder | CandidateFile>(
+  source: 'finder' | DocumentApp,
   stdout: string,
-  validateFolder: ValidateFolder = inspectFolder
-): Promise<SourceCaptureResult<CandidateFolder>> {
+  validate: (rawPath: string) => Promise<T | null>
+): Promise<SourceCaptureResult<T>> {
   const payload = readScriptJson(stdout)
   if (!payload || typeof payload.status !== 'string') {
-    return { source: 'finder', status: 'error', items: [], reason: 'invalid_output' }
+    return { source, status: 'error', items: [], reason: 'invalid_output' }
   }
 
   if (payload.status === 'not_running') {
-    return { source: 'finder', status: 'not_running', items: [] }
+    return { source, status: 'not_running', items: [] }
   }
   if (payload.status === 'denied') {
-    return { source: 'finder', status: 'denied', items: [] }
+    return { source, status: 'denied', items: [] }
   }
   if (payload.status !== 'ok' || !Array.isArray(payload.items)) {
-    return { source: 'finder', status: 'error', items: [], reason: 'invalid_output' }
+    return { source, status: 'error', items: [], reason: 'invalid_output' }
   }
 
-  const collected: CandidateFolder[] = []
+  const collected: T[] = []
   for (const entry of payload.items) {
     if (!entry || typeof entry !== 'object') continue
     const rawPath = (entry as { path?: unknown }).path
     if (typeof rawPath !== 'string') continue
-    const folder = await validateFolder(rawPath)
-    if (folder) {
-      collected.push(folder)
-    }
+    const item = await validate(rawPath)
+    if (item) collected.push(item)
   }
 
   const items = dedupeResources(collected)
   return {
-    source: 'finder',
+    source,
     status: items.length > 0 ? 'ok' : 'empty',
     items
   }
 }
 
+export function parseFinderOutput(stdout: string, validateFolder: ValidateFolder = inspectFolder) {
+  return parseLocalOutput('finder', stdout, validateFolder)
+}
+
+export async function captureSource(
+  source: DocumentApp,
+  scriptsDir: string,
+  options?: CaptureOptions
+): Promise<SourceCaptureResult<CandidateFile>>
 export async function captureSource(
   source: 'chrome',
   scriptsDir: string,
@@ -225,18 +270,19 @@ export async function captureSource(
   scriptsDir: string,
   options: CaptureOptions = {}
 ): Promise<SourceCaptureResult> {
-  if (source !== 'chrome' && source !== 'finder') {
+  if (!isCaptureSource(source)) {
     throw new Error('不支持的采集来源')
   }
 
   const runScript = options.runScript ?? defaultRunScript
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
-  const scriptFile = source === 'chrome' ? 'chrome.applescript' : 'finder.applescript'
+  const app = isDocumentApp(source) ? documentApps[source] : undefined
+  const scriptFile = app ? 'documents.applescript' : `${source}.applescript`
   const scriptPath = join(scriptsDir, scriptFile)
 
   let stdout: string
   try {
-    const output = await runScript(scriptPath, timeoutMs)
+    const output = await runScript(scriptPath, timeoutMs, app?.bundleId)
     stdout = output.stdout
   } catch (error) {
     const classified = classifyScriptError(error)
@@ -251,7 +297,8 @@ export async function captureSource(
   if (source === 'chrome') {
     return parseChromeOutput(stdout)
   }
-  return parseFinderOutput(stdout, options.validateFolder)
+  if (source === 'finder') return parseFinderOutput(stdout, options.validateFolder)
+  return parseLocalOutput(source, stdout, path => inspectFile(path, source))
 }
 
 export async function captureSources(

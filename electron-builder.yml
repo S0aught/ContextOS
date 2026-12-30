@@ -15,4 +15,4 @@ mac:
   identity: "-"
   hardenedRuntime: false
   extendInfo:
-    NSAppleEventsUsageDescription: 用户主动采集时，读取 Chrome 普通窗口的网页标题与地址，以及 Finder 窗口的当前文件夹路径。
+    NSAppleEventsUsageDescription: 按你的选择读取 Chrome 普通窗口的网页标题与地址、Finder 的文件夹路径，以及 Word、Excel、PowerPoint 和预览中已打开的文件路径。

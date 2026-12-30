@@ -27,7 +27,7 @@ import {
   sortSnapshotsDesc,
   validateSnapshotName
 } from '../shared/resources'
-import { isBundlePath } from './capture'
+import { isBundlePath, supportsDocument } from './capture'
 import { identifyFile, isFileIdentity, modificationMs } from './file-location'
 
 export interface StoreFsOps {
@@ -83,6 +83,7 @@ function isValidStoredResource(value: unknown): value is Resource {
     return (
       typeof record.path === 'string' &&
       isAbsolute(record.path) &&
+      (record.sourceApp === undefined || supportsDocument(record.sourceApp, record.path)) &&
       typeof record.size === 'number' &&
       Number.isFinite(record.size) &&
       record.size >= 0 &&
@@ -176,6 +177,7 @@ async function resolveCandidateForSave(raw: unknown): Promise<ResolvedCandidate>
     const fileLabel = cleanTitle(candidate.label, basename(normalized))
     if (
       isBundlePath(normalized) ||
+      (candidate.sourceApp !== undefined && !supportsDocument(candidate.sourceApp, normalized)) ||
       !extensions.includes(extname(normalized).slice(1).toLowerCase())
     ) {
       throw new Error(`不支持保存该类型文件：${fileLabel}`)
@@ -191,6 +193,7 @@ async function resolveCandidateForSave(raw: unknown): Promise<ResolvedCandidate>
         resource: {
           id: randomUUID(),
           kind: 'file',
+          ...(candidate.sourceApp && { sourceApp: candidate.sourceApp }),
           label: fileLabel,
           path: normalized,
           identity: await identifyFile(info),

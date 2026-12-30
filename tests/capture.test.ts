@@ -16,11 +16,11 @@ const execFileAsync = promisify(execFile)
 const scriptsDir = resolve(__dirname, '../resources/scripts')
 
 describe('内置 AppleScript 采集脚本校验', () => {
-  test('chrome.applescript 与 finder.applescript 均能通过 osacompile 语法编译且包含安全边界', async () => {
+  test('内置采集脚本均能通过 osacompile 语法编译且包含安全边界', async () => {
     const outDir = await mkdtemp(join(tmpdir(), 'compile-check-'))
     onTestFinished(() => rm(outDir, { recursive: true, force: true }))
 
-    for (const name of ['chrome.applescript', 'finder.applescript']) {
+    for (const name of ['chrome.applescript', 'finder.applescript', 'documents.applescript']) {
       const scriptPath = join(scriptsDir, name)
       await execFileAsync('/usr/bin/osacompile', ['-o', join(outDir, `${name}.scpt`), scriptPath])
     }

@@ -25,11 +25,12 @@ import {
   shortcutStateChannel,
   shortcutTriggerChannel,
   updateNoteChannel,
-  type CaptureSource,
+  isCaptureSource,
   type ShortcutAction,
   type ShortcutState
 } from '../shared/api'
 import { captureSource, captureSources } from './capture'
+import { openDocument } from './open-document'
 import { pickResources } from './picker'
 import { createRestoreService } from './restore'
 import { selfCheck } from './self-check'
@@ -135,7 +136,7 @@ async function start() {
   const store = createSnapshotStore(app.getPath('userData'))
   const restorer = createRestoreService(store, {
     openExternal: url => shell.openExternal(url),
-    openPath: targetPath => shell.openPath(targetPath)
+    openPath: (path, sourceApp) => sourceApp ? openDocument(path, sourceApp) : shell.openPath(path)
   })
   const shortcuts = createShortcutManager(globalShortcut, action => dispatchShortcutAction(action, true), checks)
   shortcuts.registerAll()
@@ -184,10 +185,10 @@ async function start() {
 
   ipcMain.handle(captureSourceChannel, (event, source: unknown) => {
     assertTrustedSender(event)
-    if (source !== 'chrome' && source !== 'finder') {
+    if (!isCaptureSource(source)) {
       throw new Error('不支持的采集来源')
     }
-    return captureSource(source as CaptureSource, scriptsDir)
+    return captureSource(source, scriptsDir)
   })
 
   ipcMain.handle(pickChannel, (event, kind: unknown) => {

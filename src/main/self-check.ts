@@ -15,21 +15,22 @@ export async function selfCheck(resources: string) {
   if (Object.values(checks).includes('unknown')) throw new Error('无法检查 macOS 快捷键')
   console.log('通过：macOS 快捷键检测工具可执行')
   const scriptsDir = join(resources, 'scripts')
+  const scripts = ['chrome.applescript', 'finder.applescript', 'documents.applescript']
   const checkScript = join(scriptsDir, 'check.applescript')
   const { stdout } = await execFileAsync('/usr/bin/osascript', [checkScript], { timeout: 10000 })
   if (stdout.trim() !== 'ContextOS OK') throw new Error('内置脚本返回异常')
 
-  for (const name of ['chrome.applescript', 'finder.applescript']) {
+  for (const name of scripts) {
     const content = await readFile(join(scriptsDir, name), 'utf8')
     if (!content.includes('NSJSONSerialization')) {
       throw new Error(`内置采集脚本内容异常: ${name}`)
     }
   }
-  console.log('通过：内置 AppleScript 及两份采集脚本均可读取')
+  console.log('通过：内置 AppleScript 及采集脚本均可读取')
 
   const dir = await mkdtemp(join(tmpdir(), 'contextos-'))
   try {
-    for (const name of ['chrome.applescript', 'finder.applescript']) {
+    for (const name of scripts) {
       await execFileAsync(
         '/usr/bin/osacompile',
         ['-o', join(dir, `${name}.scpt`), join(scriptsDir, name)],

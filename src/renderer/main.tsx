@@ -5,7 +5,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  Compass,
   Edit3,
   FilePlus2,
   FileText,
@@ -26,7 +25,10 @@ import {
   X
 } from 'lucide-react'
 import {
+  captureSourcesList,
+  documentApps,
   extensions,
+  isCaptureSource,
   type CandidateResource,
   type CaptureSource,
   type ContextAPI,
@@ -78,29 +80,29 @@ type SourceState =
   | { phase: 'loading' }
   | { phase: 'done'; result: SourceCaptureResult }
 
-// 旧标记也可能由单独采集写入，不能作为双来源自动采集的依据。
-const CAPTURE_NOTICE_KEY = 'contextos.autoCaptureBoth'
+const AUTO_SOURCES_KEY = 'contextos.autoSources'
+const legacySources: CaptureSource[] = ['chrome', 'finder']
 
-function readCaptureNoticeAck(): boolean {
+function readAutoSources(): CaptureSource[] | null {
   try {
-    return window.localStorage.getItem(CAPTURE_NOTICE_KEY) === '1'
+    const raw = window.localStorage.getItem(AUTO_SOURCES_KEY)
+    if (raw === null) {
+      // 旧版的双来源确认仅覆盖 Chrome 和 Finder。
+      return window.localStorage.getItem('contextos.autoCaptureBoth') === '1' ? legacySources : null
+    }
+    const stored: unknown = JSON.parse(raw)
+    if (!Array.isArray(stored) || !stored.every(isCaptureSource)) return null
+    return captureSourcesList.filter(source => stored.includes(source))
   } catch {
-    return false
-  }
-}
-
-function writeCaptureNoticeAck(): void {
-  try {
-    window.localStorage.setItem(CAPTURE_NOTICE_KEY, '1')
-  } catch {
-    // Ignore storage write failure in restricted environments
+    return null
   }
 }
 
 function originBadgeText(origin: CandidateOrigin): string {
+  if (origin === 'manual') return '手动添加'
   if (origin === 'chrome') return 'Chrome'
   if (origin === 'finder') return 'Finder'
-  return '手动添加'
+  return documentApps[origin].label
 }
 
 function describeSourceState(source: CaptureSource, state: SourceState): {
@@ -108,12 +110,13 @@ function describeSourceState(source: CaptureSource, state: SourceState): {
   summary: string
   detail?: string
 } {
-  const appName = source === 'chrome' ? 'Google Chrome' : 'Finder'
+  const appName = originBadgeText(source)
   if (state.phase === 'awaiting_consent') {
     return {
       tone: 'neutral',
-      summary: '待确认后采集',
-      detail: source === 'chrome' ? '仅读取普通窗口网页标题与地址' : '仅读取窗口当前本地目录路径'
+      summary: source === 'chrome' ? '普通窗口的网页标题和地址'
+        : source === 'finder' ? '窗口中的本地文件夹路径'
+        : documentApps[source].formats.join(' · ').toUpperCase()
     }
   }
   if (state.phase === 'loading') {
@@ -138,13 +141,13 @@ function describeSourceState(source: CaptureSource, state: SourceState): {
         detail:
           source === 'chrome'
             ? '未发现普通窗口中的 http/https 网页（隐身窗口与内部页已跳过）'
-            : '未发现指向普通本地目录的 Finder 窗口'
+            : source === 'finder' ? '未发现指向普通本地目录的 Finder 窗口'
+            : '请先将支持的文件保存到本地，再重试。'
       }
     case 'not_running':
       return {
         tone: 'neutral',
-        summary: '应用未运行',
-        detail: `${appName} 当前未运行，应用不会自动启动它`
+        summary: '应用未运行'
       }
     case 'denied':
       return {
@@ -160,7 +163,7 @@ function describeSourceState(source: CaptureSource, state: SourceState): {
         detail:
           result.reason === 'timeout'
             ? '等待响应超时。若刚完成系统授权，可点击右侧重试，或直接手动补充资料。'
-            : '未能读取当前窗口信息，另一来源和手动添加仍可继续使用。'
+            : '未能读取当前窗口信息，其他来源和手动添加仍可继续使用。'
       }
   }
 }
@@ -214,13 +217,18 @@ function App() {
   const [modal, setModal] = useState<ModalMode | null>(null)
 
   // 保存面板草稿状态
-  const [noticeAck, setNoticeAck] = useState<boolean>(readCaptureNoticeAck)
+  const [autoSources, setAutoSources] = useState<CaptureSource[] | null>(null)
+  const [pendingSources, setPendingSources] = useState<CaptureSource[]>([])
+  const [preferenceError, setPreferenceError] = useState(false)
+  const sourcesChanged = !autoSources || captureSourcesList.some(
+    source => autoSources.includes(source) !== pendingSources.includes(source)
+  )
   const [settingsBusy, setSettingsBusy] = useState(false)
   const [settingsFailed, setSettingsFailed] = useState(false)
   const manualUrlRef = useRef<HTMLInputElement>(null)
   const manualFolderRef = useRef<HTMLButtonElement>(null)
-  const [chromeState, setChromeState] = useState<SourceState>({ phase: 'awaiting_consent' })
-  const [finderState, setFinderState] = useState<SourceState>({ phase: 'awaiting_consent' })
+  const manualFileRef = useRef<HTMLButtonElement>(null)
+  const [sourceStates, setSourceStates] = useState<Partial<Record<CaptureSource, SourceState>>>({})
   const [snapshotName, setSnapshotName] = useState<string>('')
   const [nameTouched, setNameTouched] = useState<boolean>(false)
   const [nextStepInput, setNextStepInput] = useState<string>('')
@@ -261,7 +269,7 @@ function App() {
   const restoreCloseBtnRef = useRef<HTMLButtonElement>(null)
 
   const sessionRef = useRef(0)
-  const requestRef = useRef<{ chrome: number; finder: number }>({ chrome: 0, finder: 0 })
+  const requestRef = useRef<Partial<Record<CaptureSource, number>>>({})
   const dismissedKeysRef = useRef<Set<string>>(new Set())
   const savingLockRef = useRef(false)
   const editLockRef = useRef(false)
@@ -301,9 +309,11 @@ function App() {
   }
 
   async function runSourceCapture(source: CaptureSource, session: number) {
-    const reqId = ++requestRef.current[source]
+    const reqId = (requestRef.current[source] ?? 0) + 1
+    requestRef.current[source] = reqId
     setSettingsFailed(false)
-    const setSourceState = source === 'chrome' ? setChromeState : setFinderState
+    const setSourceState = (state: SourceState) =>
+      setSourceStates(prev => ({ ...prev, [source]: state }))
     setSourceState({ phase: 'loading' })
 
     try {
@@ -326,11 +336,6 @@ function App() {
         result: { source, status: 'error', items: [], reason: 'execution' }
       })
     }
-  }
-
-  function startBothCaptures(session: number) {
-    void runSourceCapture('chrome', session)
-    void runSourceCapture('finder', session)
   }
 
   function openSavePanel() {
@@ -359,18 +364,13 @@ function App() {
     setIsSaving(false)
     setSaveError(null)
 
-    const acknowledged = readCaptureNoticeAck()
-    setNoticeAck(acknowledged)
-    if (acknowledged) {
-      setChromeState({ phase: 'loading' })
-      setFinderState({ phase: 'loading' })
-      setModal({ kind: 'save' })
-      startBothCaptures(session)
-    } else {
-      setChromeState({ phase: 'awaiting_consent' })
-      setFinderState({ phase: 'awaiting_consent' })
-      setModal({ kind: 'save' })
-    }
+    const enabled = readAutoSources()
+    setAutoSources(enabled)
+    setPendingSources(enabled ?? legacySources)
+    setPreferenceError(false)
+    setSourceStates({})
+    setModal({ kind: 'save' })
+    for (const source of enabled ?? []) void runSourceCapture(source, session)
   }
 
   async function loadRestorePreview(
@@ -709,10 +709,7 @@ function App() {
   function closeModal() {
     if (hasActiveLock()) return
     ++sessionRef.current
-    requestRef.current = {
-      chrome: requestRef.current.chrome + 1,
-      finder: requestRef.current.finder + 1
-    }
+    requestRef.current = {}
     dismissedKeysRef.current = new Set()
     modalRef.current?.close()
     setModal(null)
@@ -734,10 +731,20 @@ function App() {
     setDeleteError(null)
   }
 
-  function handleConfirmNoticeAndCapture() {
-    writeCaptureNoticeAck()
-    setNoticeAck(true)
-    startBothCaptures(sessionRef.current)
+  function applyAutoSources() {
+    try {
+      window.localStorage.setItem(AUTO_SOURCES_KEY, JSON.stringify(pendingSources))
+      setPreferenceError(false)
+    } catch {
+      setPreferenceError(true)
+      return
+    }
+    setAutoSources(pendingSources)
+    for (const source of pendingSources) {
+      if (!autoSources?.includes(source) && sourceStates[source]?.phase !== 'loading') {
+        void runSourceCapture(source, sessionRef.current)
+      }
+    }
   }
 
   async function openAutomationSettings() {
@@ -1080,7 +1087,7 @@ function App() {
               <img src={folderIllustration} alt="" className="illustration" />
               <h1 className="mt-4 text-[25px] font-semibold tracking-tight">还没有快照</h1>
               <p className="mt-2 mb-6 max-w-md text-[14.5px] leading-6 text-slate-500">
-                采集当前打开的 Chrome 普通窗口网页与 Finder 文件夹，补充本地资料文件并记下一句下一步，方便稍后接续工作。
+                保存当前打开的网页、文件夹和文档，记下下一步，稍后从这里继续。
               </p>
               <button type="button" className="primary large" onClick={openSavePanel}>
                 <Plus />保存快照
@@ -1381,55 +1388,50 @@ function App() {
                 )}
               </section>
 
-              {!noticeAck && (
-                <section
-                  aria-label="自动采集说明"
-                  className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-3.5 text-left"
-                >
-                  <div className="flex items-start gap-2.5">
-                    <Info className="mt-0.5 shrink-0 text-indigo-600" size={18} />
-                    <div className="min-w-0 flex-1 text-xs leading-5 text-slate-700">
-                      <p className="font-semibold text-slate-900">首次自动采集说明</p>
-                      <p className="mt-1">
-                        点击开始后，ContextOS 将读取运行中 Google Chrome 普通窗口的网页标题与地址，以及 Finder 窗口指向的本地文件夹路径。不会启动未运行的应用，也不读取隐身窗口、网页正文、表单、Cookie 或剪贴板。
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      className="primary small shrink-0"
-                      disabled={isSaving}
-                      onClick={handleConfirmNoticeAndCapture}
-                    >
-                      开始自动采集
-                    </button>
-                  </div>
-                </section>
-              )}
+              <section aria-label="自动采集说明" className="flex items-center justify-between gap-3 text-left">
+                <div className="text-xs leading-5 text-slate-500">
+                  <p className="font-semibold text-slate-800">自动采集</p>
+                  <p>打开面板时，从已启用且正在运行的应用读取网页标题与地址、文件夹或文件路径。</p>
+                  <p>不读取文档正文。「采集一次」不改变自动采集设置。</p>
+                  {preferenceError && <p role="alert" className="text-red-700">设置未保存，请重试或单独采集。</p>}
+                </div>
+                {sourcesChanged && (
+                  <button type="button" className="primary small" disabled={isSaving} onClick={applyAutoSources}>
+                    {!pendingSources.length ? '关闭自动采集' : !autoSources ? '开始自动采集'
+                      : pendingSources.some(source => !autoSources.includes(source)) ? '保存并采集新增项' : '保存设置'}
+                  </button>
+                )}
+              </section>
 
               <section
                 aria-label="自动采集状态"
-                className="grid grid-cols-1 gap-2.5 sm:grid-cols-2"
+                className="grid grid-cols-1 gap-2 sm:grid-cols-2"
               >
-                {(['chrome', 'finder'] as const).map(source => {
-                  const state = source === 'chrome' ? chromeState : finderState
+                {captureSourcesList.map(source => {
+                  const state = sourceStates[source] ?? { phase: 'awaiting_consent' }
                   const info = describeSourceState(source, state)
                   const isLoading = state.phase === 'loading'
                   const denied = state.phase === 'done' && state.result.status === 'denied'
-                  const title = source === 'chrome' ? 'Google Chrome' : 'Finder'
+                  const title = originBadgeText(source)
                   return (
                     <div
                       key={source}
-                      className="flex flex-col justify-between rounded-xl border border-slate-200 bg-slate-50/60 p-3"
+                      className="rounded-xl border border-slate-200 bg-slate-50/60 px-3 py-2 text-left"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2 text-sm font-medium text-slate-800">
-                          {source === 'chrome' ? (
-                            <Compass className="text-indigo-500" size={16} />
-                          ) : (
-                            <Folder className="text-indigo-500" size={16} />
-                          )}
-                          <span>{title}</span>
-                        </div>
+                        <label className="flex cursor-pointer items-center gap-2 text-sm font-medium text-slate-800">
+                          <input
+                            type="checkbox"
+                            aria-label={`自动采集 ${title}`}
+                            checked={pendingSources.includes(source)}
+                            disabled={isSaving}
+                            onChange={event => {
+                              const checked = event.target.checked
+                              setPendingSources(prev => checked ? [...prev, source] : prev.filter(s => s !== source))
+                            }}
+                          />
+                          {title}
+                        </label>
                         <button
                           type="button"
                           className="ghost"
@@ -1437,25 +1439,20 @@ function App() {
                           onClick={() => handleRetrySource(source)}
                         >
                           <RefreshCw className={isLoading ? 'animate-spin' : ''} size={13} />
-                          {state.phase === 'awaiting_consent' ? '采集' : denied ? '重新检测' : '重试'}
+                          {state.phase === 'awaiting_consent' ? '采集一次' : denied ? '重新检测' : '重试'}
                         </button>
                       </div>
-                      <div className="mt-1.5 flex items-start gap-1.5 text-xs leading-5">
+                      <div className="flex items-start gap-1.5 text-xs leading-5">
                         {isLoading ? (
-                          <Loader2
-                            className="mt-0.5 shrink-0 animate-spin text-indigo-500"
-                            size={14}
-                          />
+                          <Loader2 className="mt-0.5 shrink-0 animate-spin text-indigo-500" size={14} />
                         ) : info.tone === 'ok' ? (
                           <CheckCircle2 className="mt-0.5 shrink-0 text-emerald-600" size={14} />
                         ) : info.tone === 'warn' || info.tone === 'error' ? (
                           <AlertCircle className="mt-0.5 shrink-0 text-amber-600" size={14} />
-                        ) : (
-                          <Info className="mt-0.5 shrink-0 text-slate-400" size={14} />
-                        )}
-                        <div className="min-w-0">
-                          <p className="font-medium text-slate-700">{info.summary}</p>
-                          {info.detail && <p className="text-slate-500">{info.detail}</p>}
+                        ) : null}
+                        <div className="min-w-0 text-slate-500">
+                          <p>{info.summary}</p>
+                          {info.detail && <p>{info.detail}</p>}
                         </div>
                       </div>
                       {denied && (
@@ -1473,7 +1470,8 @@ function App() {
                             className="ghost small"
                             disabled={isSaving}
                             onClick={() => {
-                              const target = source === 'chrome' ? manualUrlRef.current : manualFolderRef.current
+                              const target = source === 'chrome' ? manualUrlRef.current
+                                : source === 'finder' ? manualFolderRef.current : manualFileRef.current
                               target?.focus()
                               target?.scrollIntoView({ block: 'nearest' })
                             }}
@@ -1513,6 +1511,7 @@ function App() {
                       type="button"
                       className="secondary small"
                       disabled={pickingKind !== null || isSaving}
+                      ref={manualFileRef}
                       onClick={() => void handlePickLocal('file')}
                     >
                       <FilePlus2 />
@@ -2195,6 +2194,11 @@ function App() {
                                       >
                                         {item.statusText}
                                       </span>
+                                      {item.resource.kind === 'file' && item.resource.sourceApp && (
+                                        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
+                                          由 {originBadgeText(item.resource.sourceApp)} 打开
+                                        </span>
+                                      )}
                                       {item.originalPath && (
                                         <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700">
                                           已定位新路径

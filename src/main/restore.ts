@@ -3,6 +3,7 @@ import { access, constants } from 'node:fs/promises'
 import { basename, extname, isAbsolute, resolve } from 'node:path'
 import {
   extensions,
+  type DocumentApp,
   type FileResource,
   type FolderResource,
   type Resource,
@@ -14,13 +15,13 @@ import {
   type WebResource
 } from '../shared/api'
 import { parseWebCandidate } from '../shared/resources'
-import { isBundlePath } from './capture'
+import { isBundlePath, supportsDocument } from './capture'
 import { locateFile, modificationMs } from './file-location'
 import type { SnapshotStore } from './storage'
 
 export interface RestoreOpeners {
   openExternal: (url: string) => Promise<void>
-  openPath: (targetPath: string) => Promise<string>
+  openPath: (targetPath: string, sourceApp?: DocumentApp) => Promise<string>
 }
 
 export interface RestoreService {
@@ -169,6 +170,9 @@ export async function inspectResourceForRestore(resource: Resource): Promise<Res
     const moved = path !== resolve(resource.path)
     const current = { ...resource, path }
     if (moved && resource.label === basename(resource.path)) current.label = basename(path)
+    if (current.kind === 'file' && current.sourceApp && !supportsDocument(current.sourceApp, path)) {
+      return unavailable(current, '文件扩展名已变化，原应用不支持该格式，请重新添加文件')
+    }
     const item = await inspectLocalResource(current, info, replaced)
     if (moved) item.originalPath = resource.path
     return item
@@ -321,7 +325,10 @@ export function createRestoreService(
             }
           } else {
             try {
-              const errText = await openers.openPath(inspected.resource.path)
+              const target = inspected.resource
+              const errText = target.kind === 'file' && target.sourceApp
+                ? await openers.openPath(target.path, target.sourceApp)
+                : await openers.openPath(target.path)
               if (typeof errText === 'string' && errText.trim().length > 0) {
                 failedItems.push({
                   resourceId: resource.id,

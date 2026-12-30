@@ -1,35 +1,13 @@
-import { access, constants, lstat } from 'node:fs/promises'
-import { basename, extname, isAbsolute, resolve } from 'node:path'
-import {
-  extensions,
-  type CandidateFile,
-  type CandidateFolder
-} from '../shared/api'
+import type { CandidateFile, CandidateFolder } from '../shared/api'
 import { dedupeResources } from '../shared/resources'
-import { inspectFolder, isBundlePath } from './capture'
+import { inspectFile, inspectFolder } from './capture'
 
 export type ChoosePaths = () => Promise<{ canceled: boolean; filePaths: string[] }>
 
 async function checkFile(rawPath: string): Promise<CandidateFile> {
-  const invalid = new Error('请选择可读取的普通资料文件')
-  if (typeof rawPath !== 'string' || !isAbsolute(rawPath)) {
-    throw invalid
-  }
-  const normalized = resolve(rawPath)
-  if (
-    isBundlePath(normalized) ||
-    !extensions.includes(extname(normalized).slice(1).toLowerCase())
-  ) {
-    throw invalid
-  }
-  try {
-    const info = await lstat(normalized)
-    if (!info.isFile() || (info.mode & 0o111) !== 0) throw invalid
-    await access(normalized, constants.R_OK)
-  } catch {
-    throw invalid
-  }
-  return { kind: 'file', label: basename(normalized), path: normalized }
+  const file = await inspectFile(rawPath)
+  if (!file) throw new Error('请选择可读取的普通资料文件')
+  return file
 }
 
 async function checkFolder(rawPath: string): Promise<CandidateFolder> {

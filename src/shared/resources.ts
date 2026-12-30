@@ -1,12 +1,13 @@
 import type {
   CandidateResource,
   CandidateWeb,
+  CaptureSource,
   Resource,
   RestorePreviewItem,
   Snapshot
 } from './api'
 
-export type CandidateOrigin = 'chrome' | 'finder' | 'manual'
+export type CandidateOrigin = CaptureSource | 'manual'
 
 export interface SelectableCandidate {
   key: string

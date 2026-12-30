@@ -27,6 +27,7 @@ export interface CandidateFolder {
 }
 
 export interface CandidateFile {
+  sourceApp?: DocumentApp
   kind: 'file'
   label: string
   path: string
@@ -59,6 +60,7 @@ export interface FolderResource {
 }
 
 export interface FileResource {
+  sourceApp?: DocumentApp
   identity?: FileIdentity
   id: string
   kind: 'file'
@@ -90,7 +92,27 @@ export interface SaveSnapshotInput {
   resources: CandidateResource[]
 }
 
-export type CaptureSource = 'chrome' | 'finder'
+export const documentApps = {
+  word: { label: 'Word', bundleId: 'com.microsoft.Word', formats: ['docx', 'txt'] },
+  excel: { label: 'Excel', bundleId: 'com.microsoft.Excel', formats: ['xlsx', 'csv'] },
+  powerpoint: { label: 'PowerPoint', bundleId: 'com.microsoft.Powerpoint', formats: ['pptx'] },
+  preview: { label: '预览', bundleId: 'com.apple.Preview', formats: ['pdf', 'png', 'jpg', 'jpeg'] }
+}
+
+export type DocumentApp = keyof typeof documentApps
+export type CaptureSource = 'chrome' | 'finder' | DocumentApp
+export const captureSourcesList: CaptureSource[] = [
+  'chrome', 'finder', ...Object.keys(documentApps) as DocumentApp[]
+]
+
+export function isDocumentApp(value: unknown): value is DocumentApp {
+  return typeof value === 'string' && Object.hasOwn(documentApps, value)
+}
+
+export function isCaptureSource(value: unknown): value is CaptureSource {
+  return value === 'chrome' || value === 'finder' || isDocumentApp(value)
+}
+
 export type CaptureStatus = 'ok' | 'empty' | 'not_running' | 'denied' | 'error'
 export type CaptureErrorReason = 'timeout' | 'execution' | 'invalid_output'
 
@@ -163,6 +185,7 @@ export interface ContextAPI {
   captureSources(): Promise<CaptureSourcesResult>
   captureSource(source: 'chrome'): Promise<SourceCaptureResult<CandidateWeb>>
   captureSource(source: 'finder'): Promise<SourceCaptureResult<CandidateFolder>>
+  captureSource(source: DocumentApp): Promise<SourceCaptureResult<CandidateFile>>
   captureSource(source: CaptureSource): Promise<SourceCaptureResult>
   pickResources(kind: 'file'): Promise<CandidateFile[]>
   pickResources(kind: 'folder'): Promise<CandidateFolder[]>

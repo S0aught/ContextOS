@@ -164,7 +164,7 @@ async function exercisePanel() {
     if (calls.splice(0).join() !== expected.join()) throw Error('采集来源与本次选择不符')
   }
 
-  for (const [index, source] of ['chrome', 'finder'].entries()) {
+  for (const [index, source] of ['chrome', 'finder', 'word', 'excel', 'powerpoint', 'preview'].entries()) {
     await open()
     expectCalls()
     await click(document.querySelectorAll('[aria-label="自动采集状态"] button')[index])
@@ -185,6 +185,52 @@ async function exercisePanel() {
   await close()
 
   const field = label => document.querySelector(`[aria-label="${label}"]`)
+  localStorage.removeItem('contextos.autoSources')
+  localStorage.setItem('contextos.autoCaptureBoth', '1')
+  await open()
+  expectCalls('chrome', 'finder')
+  const toggle = name => click(field('自动采集 ' + name))
+  for (const name of ['Word', 'Excel', 'PowerPoint', '预览']) {
+    if (field('自动采集 ' + name).checked) throw Error('旧版授权不能覆盖新增来源')
+    await toggle(name)
+  }
+  await toggle('Chrome')
+  await toggle('Finder')
+  expectCalls()
+  let deniedWord = true
+  window.contextOS.captureSource = async source => {
+    calls.push(source)
+    if (deniedWord && source === 'word') return { source, status: 'denied', items: [] }
+    return { source, status: 'ok', items: [{
+      kind: 'file', label: source, path: '/tmp/' + source, sourceApp: source
+    }] }
+  }
+  await click(confirm())
+  expectCalls('word', 'excel', 'powerpoint', 'preview')
+  const wordButton = label => [...field('自动采集状态').children[2].querySelectorAll('button')]
+    .find(b => b.textContent === label)
+  await click(wordButton('手动添加'))
+  if (document.activeElement.textContent !== '添加文件') throw Error('应聚焦添加文件按钮')
+  await click(field('选择 excel'))
+  deniedWord = false
+  await click(wordButton('重新检测'))
+  expectCalls('word')
+  if (field('选择 excel').checked || !field('选择 word')) throw Error('重试应保留其他来源勾选状态')
+  await close()
+  await open()
+  expectCalls('word', 'excel', 'powerpoint', 'preview')
+  for (const name of ['Word', 'Excel', 'PowerPoint', '预览']) await toggle(name)
+  await click(confirm())
+  await close()
+  await open()
+  expectCalls()
+  if (field('自动采集状态').querySelector('input:checked')) throw Error('应能关闭所有自动来源')
+  await toggle('Chrome')
+  await toggle('Finder')
+  await click(confirm())
+  expectCalls('chrome', 'finder')
+  await close()
+
   const setInput = (label, value) => {
     const input = field(label)
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, value)
@@ -426,7 +472,7 @@ async function exerciseRestorePanel() {
     resources: [
       { id: 'r-web', kind: 'web', label: '示例文档', url: 'https://example.com/' },
       { id: 'r-dir', kind: 'folder', label: '实验目录', path: '/tmp/lab' },
-      { id: 'r-mod', kind: 'file', label: 'latency.csv', path: '/tmp/lab/latency.csv', size: 40, mtimeMs: 100 },
+      { id: 'r-mod', kind: 'file', label: 'latency.csv', sourceApp: 'excel', path: '/tmp/lab/latency.csv', size: 40, mtimeMs: 100 },
       { id: 'r-miss', kind: 'file', label: '补充说明.txt', path: '/tmp/lab/补充说明.txt', size: 20, mtimeMs: 100 }
     ]
   }
@@ -529,6 +575,7 @@ async function exerciseRestorePanel() {
     throw Error('恢复面板顶部未突出展示下一步')
   }
 
+  if (!dialog.textContent.includes('由 Excel 打开')) throw Error('未展示来源应用')
   if (!dialog.textContent.includes('已定位新路径') ||
       !dialog.textContent.includes('当前位置：/tmp/归档/latency.csv') ||
       !dialog.textContent.includes('保存时：/tmp/lab/latency.csv')) {
@@ -782,7 +829,7 @@ async function exerciseShortcutsAndMinSize() {
 }
 
 app.whenReady().then(checkPanel).then(() => {
-  console.log('通过：单来源采集、权限引导与重检、保存校验、搜索编辑删除、恢复确认重试、快捷键冲突恢复与 800x560 布局检查')
+  console.log('通过：六来源独立选择与授权迁移、单来源采集、权限引导与重检、保存校验、搜索编辑删除、恢复确认重试、快捷键冲突恢复与 800x560 布局检查')
   app.exit(0)
 }).catch(error => {
   console.error(error)
